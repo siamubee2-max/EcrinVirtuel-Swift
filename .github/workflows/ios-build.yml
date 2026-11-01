@@ -34,6 +34,12 @@ jobs:
       - name: Check pricing consistency
         run: python3 scripts/check-pricing-consistency.py
 
+      # XcodeGen régénère Info.plist depuis project.yml : une clé d'usage
+      # absente de project.yml disparaît, et iOS tue l'app au premier accès
+      # (perdu une fois : NSPhotoLibraryAddUsageDescription, commit ed529f8).
+      - name: Check privacy usage keys
+        run: python3 scripts/check-info-plist-keys.py
+
       # XcodeGen réécrit ce chemin en `../../` à CHAQUE génération (vérifié le
       # 18/09/2026). Deux niveaux tombent dans le bundle .xcodeproj, pas à la
       # racine : Xcode lance alors l'app sans configuration StoreKit, en

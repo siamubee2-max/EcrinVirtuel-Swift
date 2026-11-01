@@ -172,9 +172,9 @@ struct LoginView: View {
                         .font(.system(size: 10))
                         .foregroundStyle(EcrinColor.textMuted)
                     HStack(spacing: 4) {
-                        Link("CGU", destination: URL(string: "https://inferencevision.store/ecrin/terms")!)
+                        Link("CGU", destination: URL(string: "https://inferencevision.store/ecrin/terms.html")!)
                         Text("·")
-                        Link("Confidentialité", destination: URL(string: "https://inferencevision.store/ecrin/privacy")!)
+                        Link("Confidentialité", destination: URL(string: "https://inferencevision.store/ecrin/privacy.html")!)
                     }
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(EcrinColor.gold.opacity(0.7))

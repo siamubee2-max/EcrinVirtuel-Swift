@@ -312,7 +312,24 @@ final class ImageGenerationService: Sendable {
 
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await session.data(for: request)
+        // Les erreurs réseau brutes (URLError) remontaient telles quelles et
+        // l'écran affichait le texte système anglais ou « échec » générique.
+        let exchange: (Data, URLResponse)
+        do {
+            exchange = try await session.data(for: request)
+        } catch let urlError as URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed,
+                 .internationalRoamingOff, .cannotFindHost, .cannotConnectToHost,
+                 .dnsLookupFailed:
+                throw GenerationError.offline
+            case .timedOut:
+                throw GenerationError.timedOut
+            default:
+                throw GenerationError.serviceUnavailable
+            }
+        }
+        let (data, response) = exchange
 
         guard let http = response as? HTTPURLResponse else {
             throw GenerationError.apiError
@@ -323,17 +340,31 @@ final class ImageGenerationService: Sendable {
         }
 
         guard http.statusCode == 200 else {
-            if let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let msg = body["error"] as? String {
-                if msg == "unauthorized" {
-                    throw GenerationError.authenticationRequired
-                }
-                if msg == "quota_exceeded" {
-                    throw GenerationError.quotaExceeded
-                }
-                throw GenerationError.serverError(msg)
+            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            // `code` (machine) depuis la v21 de tryon-generate ; `error` reste
+            // lu pour les anciennes réponses. Le texte serveur n'est JAMAIS
+            // affiché tel quel : il peut être technique ou en anglais.
+            let code = (body?["code"] as? String) ?? (body?["error"] as? String) ?? ""
+            switch code {
+            case "unauthorized":
+                throw GenerationError.authenticationRequired
+            case "quota_exceeded":
+                throw GenerationError.quotaExceeded
+            case "image too large", "image_too_large":
+                throw GenerationError.invalidImage
+            default:
+                break
             }
-            throw GenerationError.apiError
+            switch http.statusCode {
+            case 429:
+                throw GenerationError.quotaExceeded
+            case 413:
+                throw GenerationError.invalidImage
+            case 504:
+                throw GenerationError.timedOut
+            default:
+                throw GenerationError.serviceUnavailable
+            }
         }
 
         let decoded = try JSONDecoder().decode(EdgeResponse.self, from: data)
@@ -352,17 +383,46 @@ final class ImageGenerationService: Sendable {
         case consentDeclined
         case quotaExceeded
         case serverError(String)
+        /// Pas de réseau : rien n'est parti, aucun crédit débité.
+        case offline
+        /// Le serveur n'a pas répondu à temps.
+        case timedOut
+        /// Tous les fournisseurs d'IA ont échoué ; le crédit a été rendu côté serveur.
+        case serviceUnavailable
 
         var errorDescription: String? {
             switch self {
-            case .invalidImage:              return "Impossible de lire l'image sélectionnée."
-            case .apiError:                  return "Erreur lors de la génération. Réessayez."
-            case .invalidResponse:           return "Réponse inattendue du serveur."
-            case .authenticationRequired:    return "Connectez-vous avec Apple pour générer votre essayage."
-            case .consentDeclined:           return L10n.TryOnUI.consentDeclinedMessage
-            case .quotaExceeded:             return "Plus de crédits disponibles. Passez à un abonnement pour continuer."
-            case .serverError(let msg):      return "Serveur : \(msg)"
+            case .invalidImage:
+                return Self.text("Cette photo n'a pas pu être lue. Essayez-en une autre.",
+                                 "This photo couldn't be read. Please try another one.")
+            case .apiError, .serverError, .serviceUnavailable:
+                return Self.text("L'essayage est momentanément indisponible. Aucun crédit n'a été débité : réessayez dans quelques minutes.",
+                                 "Try-on is temporarily unavailable. No credit was used — please try again in a few minutes.")
+            case .invalidResponse:
+                return Self.text("Le résultat n'a pas pu être affiché. Aucun crédit n'a été débité : réessayez.",
+                                 "The result couldn't be displayed. No credit was used — please try again.")
+            case .authenticationRequired:
+                return Self.text("Connectez-vous avec Apple pour générer votre essayage.",
+                                 "Sign in with Apple to generate your try-on.")
+            case .consentDeclined:
+                return L10n.TryOnUI.consentDeclinedMessage
+            case .quotaExceeded:
+                return Self.text("Plus de crédits disponibles. Passez à un abonnement pour continuer.",
+                                 "No credits left. Upgrade to continue.")
+            case .offline:
+                return Self.text("Pas de connexion Internet. Vérifiez votre réseau puis réessayez — aucun crédit n'a été utilisé.",
+                                 "No internet connection. Check your network and try again — no credit was used.")
+            case .timedOut:
+                return Self.text("L'essayage prend plus de temps que prévu. Réessayez dans un instant — si rien n'a été généré, votre crédit vous est rendu.",
+                                 "The try-on is taking longer than expected. Please try again shortly — if nothing was generated, your credit is returned.")
             }
+        }
+
+        /// Français pour les appareils en français, anglais sinon. Ces messages
+        /// ne passent pas par Localizable.xcstrings : ils doivent rester lisibles
+        /// même si le catalogue n'a pas encore la clé.
+        private static func text(_ fr: String, _ en: String) -> String {
+            Bundle.main.preferredLocalizations.first?.hasPrefix("fr") == true ? fr : en
         }
     }
 }
