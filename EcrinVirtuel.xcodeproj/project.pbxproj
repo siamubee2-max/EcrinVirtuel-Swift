@@ -195,6 +195,7 @@
 		F7D9B74C8F9DEADCBD121012 /* WeddingModeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B27E0D19EF3162C644F9ABD0 /* WeddingModeView.swift */; };
 		F8F47122DD3D79EFF456638C /* PartnerApplicationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4E76E49166CBBB43C9D3BF3 /* PartnerApplicationView.swift */; };
 		F912A68DEDE135FBD7272CF0 /* QuickTryOnMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A22CECC0661B5EE2608E39A /* QuickTryOnMode.swift */; };
+		600C6BB83C1E149710CCA23D /* ExpressTryOnView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60569EB64A88D6BC0F099471 /* ExpressTryOnView.swift */; };
 		F9B860E968A2E7897013FE8B /* PartnerBrand.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3ACE7E91BE45BD8648615BF /* PartnerBrand.swift */; };
 		F9D36AC09F42CA3ADFA7BCFF /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BC8FD2E9EDAEA5BC84BAEEE /* LoginView.swift */; };
 		FA328D9FD97104E617DD0148 /* GoldParticles.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCFCE6CDB691ADC51663B607 /* GoldParticles.swift */; };
@@ -344,6 +345,7 @@
 		88B67031608F48A54E5FE614 /* CoreJourneysUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreJourneysUITests.swift; sourceTree = "<group>"; };
 		88E384892C7775E816010CE7 /* WardrobePhotoStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WardrobePhotoStoreTests.swift; sourceTree = "<group>"; };
 		8A22CECC0661B5EE2608E39A /* QuickTryOnMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickTryOnMode.swift; sourceTree = "<group>"; };
+		60569EB64A88D6BC0F099471 /* ExpressTryOnView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExpressTryOnView.swift; sourceTree = "<group>"; };
 		8BC4A1DD8D6E2603EA2E74B1 /* SocialExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocialExportView.swift; sourceTree = "<group>"; };
 		8C63DA78B3F8A175CAE79FEF /* PosePromptBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PosePromptBuilder.swift; sourceTree = "<group>"; };
 		8D1681175FCE343041B380E4 /* QuestCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestCard.swift; sourceTree = "<group>"; };
@@ -633,6 +635,7 @@
 				D84F512790594142C6FEE913 /* ProportionGuide.swift */,
 				8574A3BC7F0A3E3934D86039 /* QuickTryOnEntryButton.swift */,
 				8A22CECC0661B5EE2608E39A /* QuickTryOnMode.swift */,
+				60569EB64A88D6BC0F099471 /* ExpressTryOnView.swift */,
 				1CD4B0E13267E78552F0CF10 /* QuickTryOnResultView.swift */,
 				9AFE4A3CB0107E57EA1485DA /* QuickTryOnView.swift */,
 				2D780DC5C3379BDC00E464AB /* QuickTryOnViewModel.swift */,
@@ -1258,6 +1261,7 @@
 				BB31EA01476863D5A7B065BB /* QuestCard.swift in Sources */,
 				F3DD7F076DD6B028F50D1A7B /* QuickTryOnEntryButton.swift in Sources */,
 				F912A68DEDE135FBD7272CF0 /* QuickTryOnMode.swift in Sources */,
+				600C6BB83C1E149710CCA23D /* ExpressTryOnView.swift in Sources */,
 				447D296B246261AB188AB660 /* QuickTryOnResultView.swift in Sources */,
 				218F15871BAE39647B247662 /* QuickTryOnView.swift in Sources */,
 				0F9FA2708312FAAF1F4860B2 /* QuickTryOnViewModel.swift in Sources */,

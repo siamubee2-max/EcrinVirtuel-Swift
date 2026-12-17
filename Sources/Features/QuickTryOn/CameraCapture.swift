@@ -11,13 +11,20 @@ struct CameraCapture: UIViewControllerRepresentable {
 
     let onCapture: (UIImage) -> Void
     let onCancel:  () -> Void
+    /// Front by default (a try-on is a selfie); rear to photograph an item.
+    var device: UIImagePickerController.CameraDevice = .front
 
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let picker = UIImagePickerController()
         // Si caméra indisponible (sim), fallback sur photothèque
-        picker.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+        let hasCamera = UIImagePickerController.isSourceTypeAvailable(.camera)
+        picker.sourceType = hasCamera ? .camera : .photoLibrary
         picker.allowsEditing = false
-        picker.cameraDevice = .front  // Caméra avant par défaut (essayage = selfie)
+        // cameraDevice is only valid with the camera source: setting it on the
+        // photo-library fallback raises an exception.
+        if hasCamera, UIImagePickerController.isCameraDeviceAvailable(device) {
+            picker.cameraDevice = device
+        }
         picker.delegate = context.coordinator
         return picker
     }
