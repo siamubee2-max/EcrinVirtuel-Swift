@@ -21,6 +21,7 @@ struct QuickTryOnView: View {
     @State private var showBodyModelPicker = false
     @State private var showCamera = false
     @State private var cameraDenied = false
+    @State private var showExpress = false
 
     var preselectedItem: QuickTryOnItem?
     var preselectedLook: LookRecommendation?
@@ -159,6 +160,11 @@ struct QuickTryOnView: View {
                 showResult = true
             }
         }
+        // Express mode: photograph a jewel, try it on your own photo.
+        .fullScreenCover(isPresented: $showExpress) {
+            ExpressTryOnView()
+                .environment(appState)
+        }
         .accessibilityIdentifier("quicktryon.root")
     }
 
@@ -287,6 +293,9 @@ struct QuickTryOnView: View {
     private var step0ModeGrid: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: EcrinSpacing.lg) {
+                expressEntryCard
+                    .padding(.horizontal, EcrinSpacing.lg)
+
                 LazyVGrid(
                     columns: [GridItem(.flexible()), GridItem(.flexible())],
                     spacing: EcrinSpacing.md
@@ -324,6 +333,48 @@ struct QuickTryOnView: View {
             }
             .padding(.vertical, EcrinSpacing.md)
         }
+    }
+
+    /// Shortcut to the express mode, above the mode grid: the fastest path
+    /// for a piece that is not in the catalogue or the wardrobe.
+    private var expressEntryCard: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            showExpress = true
+        } label: {
+            HStack(spacing: EcrinSpacing.md) {
+                Image(systemName: "camera.viewfinder")
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(EcrinColor.gold)
+                    .frame(width: 44)
+
+                VStack(alignment: .leading, spacing: EcrinSpacing.xs) {
+                    Text(L10n.ExpressTryOnUI.title)
+                        .font(EcrinFont.label)
+                        .kerning(3)
+                        .foregroundStyle(EcrinColor.gold)
+                    Text(L10n.ExpressTryOnUI.entryBody)
+                        .font(EcrinFont.caption)
+                        .foregroundStyle(EcrinColor.textSecondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 0)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(EcrinColor.gold.opacity(0.7))
+            }
+            .padding(EcrinSpacing.md)
+            .background(EcrinColor.gold.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(EcrinColor.gold.opacity(0.35), lineWidth: 0.5)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("quicktryon.express")
     }
 
     // MARK: - Étape 1 : Sélection articles

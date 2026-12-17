@@ -1176,3 +1176,29 @@ extension L10n.ArTryOnUI {
     static var lookAtCamera: String { String(localized: "arTryOnUI.lookAtCamera") }
     static var showHandsToCamera: String { String(localized: "arTryOnUI.showHandsToCamera") }
 }
+
+extension L10n {
+    enum ExpressTryOnUI {
+        static var cameraDeniedTitle: String { String(localized: "expressTryOnUI.cameraDeniedTitle") }
+        static var changeMyPhoto: String { String(localized: "expressTryOnUI.changeMyPhoto") }
+        static var chooseFromLibrary: String { String(localized: "expressTryOnUI.chooseFromLibrary") }
+        static var creditCost: String { String(localized: "expressTryOnUI.creditCost") }
+        static var entryBody: String { String(localized: "expressTryOnUI.entryBody") }
+        static var jewelSlot: String { String(localized: "expressTryOnUI.jewelSlot") }
+        static var kindAuto: String { String(localized: "expressTryOnUI.kindAuto") }
+        static var kindBracelet: String { String(localized: "expressTryOnUI.kindBracelet") }
+        static var kindEarrings: String { String(localized: "expressTryOnUI.kindEarrings") }
+        static var kindHeader: String { String(localized: "expressTryOnUI.kindHeader") }
+        static var kindNecklace: String { String(localized: "expressTryOnUI.kindNecklace") }
+        static var kindRing: String { String(localized: "expressTryOnUI.kindRing") }
+        static var kindWatch: String { String(localized: "expressTryOnUI.kindWatch") }
+        static var selfPhotoKept: String { String(localized: "expressTryOnUI.selfPhotoKept") }
+        static var selfSlot: String { String(localized: "expressTryOnUI.selfSlot") }
+        static var slotHint: String { String(localized: "expressTryOnUI.slotHint") }
+        static var subtitle: String { String(localized: "expressTryOnUI.subtitle") }
+        static var takePhoto: String { String(localized: "expressTryOnUI.takePhoto") }
+        static var tip: String { String(localized: "expressTryOnUI.tip") }
+        static var title: String { String(localized: "expressTryOnUI.title") }
+        static var tryCta: String { String(localized: "expressTryOnUI.tryCta") }
+    }
+}

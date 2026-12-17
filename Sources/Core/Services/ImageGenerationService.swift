@@ -86,12 +86,26 @@ final class ImageGenerationService: Sendable {
         photo: UIImage,
         prompt: String,
         model: GenerationModel = .standard,
+        category: GenerationCategory? = nil,
         referenceImageData: Data? = nil
     ) async throws -> UIImage {
         guard let imageData = resizedImageData(photo) else {
             throw GenerationError.invalidImage
         }
-        return try await sendRequest(imageData: imageData, prompt: prompt, model: model, referenceImageData: referenceImageData)
+        return try await sendRequest(imageData: imageData, prompt: prompt, model: model, category: category, referenceImageData: referenceImageData)
+    }
+
+    /// Prepares a photo the user just took of an item (shop window, magazine,
+    /// their own jewel) as the reference image: subject lifted from its
+    /// surroundings on the device, laid on white, compressed.
+    ///
+    /// Falls back to the untouched photo when Vision finds no subject: a
+    /// reference with its background still beats no reference at all.
+    func photographedReferenceData(_ photo: UIImage) async -> Data? {
+        let lifted = await SubjectCutout.lift(photo)
+        return await Task.detached(priority: .userInitiated) {
+            self.resizedImageData(lifted.map(SubjectCutout.flattenedOnWhite) ?? photo)
+        }.value
     }
 
     /// Télécharge l'image produit d'un article pour la réutiliser comme référence
