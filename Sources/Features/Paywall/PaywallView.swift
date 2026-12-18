@@ -624,9 +624,9 @@ struct PaywallView: View {
                                     .foregroundStyle(EcrinColor.textMuted.opacity(0.8))
                                     .multilineTextAlignment(.center)
                                 HStack(spacing: 4) {
-                                    Link("CGU", destination: URL(string: "https://inferencevision.store/ecrin/terms")!)
+                                    Link("CGU", destination: URL(string: "https://inferencevision.store/ecrin/terms.html")!)
                                     Text("·").foregroundStyle(EcrinColor.textMuted)
-                                    Link("Confidentialité", destination: URL(string: "https://inferencevision.store/ecrin/privacy")!)
+                                    Link("Confidentialité", destination: URL(string: "https://inferencevision.store/ecrin/privacy.html")!)
                                 }
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(EcrinColor.gold.opacity(0.7))
