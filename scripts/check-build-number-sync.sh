@@ -28,8 +28,11 @@ if [[ -z "$yml" ]]; then
     exit 1
 fi
 
-mapfile -t pbx < <(grep 'CURRENT_PROJECT_VERSION = ' "$PBXPROJ" \
-                   | sed 's/.*= *//' | tr -d ' ;')
+# No mapfile: macOS ships bash 3.2, and release-appstore.sh runs this on a Mac.
+pbx=()
+while IFS= read -r v; do
+    pbx+=("$v")
+done < <(grep 'CURRENT_PROJECT_VERSION = ' "$PBXPROJ" | sed 's/.*= *//' | tr -d ' ;')
 
 if [[ ${#pbx[@]} -eq 0 ]]; then
     echo "✗ CURRENT_PROJECT_VERSION introuvable dans $PBXPROJ" >&2
