@@ -1,16 +1,15 @@
 // Supabase Edge Function — génération d'image avec cascade 3 niveaux
 //
-// Fournisseurs dans l'ordre de tentative :
-//   1. fal.ai  (Nano Banana 2 / Nano Banana Pro / Flux Kontext) — primaire
-//   2. Google Gemini 3.1 Flash Image (Nano Banana 2 direct)     — sauvetage
-//   3. OpenAI GPT Image 1                                        — dernier recours
+// Fournisseurs dans l'ordre de tentative (UN appel chacun, budget de temps propre) :
+//   1. fal.ai  (Nano Banana 2, ou Nano Banana Pro en premium) — primaire
+//   2. Google Gemini 3.1 Flash Image (Nano Banana 2 direct)    — secours n°1
+//   3. OpenAI GPT Image                                         — secours n°2
 //
 // La clé API n'est JAMAIS exposée côté client iOS.
 //
 // Nommage fal (piégeux, vérifié fal.ai/models) :
 //   fal-ai/nano-banana-2/edit             = Nano Banana 2  (identité, 9:16 natif)
 //   fal-ai/gemini-3-pro-image-preview/edit = Nano Banana Pro (Gemini 3 Pro Image)
-//   fal-ai/flux-pro/kontext               = FLUX Kontext (secours)
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2"
@@ -41,17 +40,42 @@ const CORS = {
 const STORAGE_BUCKET         = "tryon-temp"
 const MAX_PROMPT_CHARS       = 4_000
 const MAX_IMAGE_BASE64_CHARS = 6 * 1024 * 1024   // ~4.5 MB binaire
-const POLL_INTERVAL_MS       = 3_000
-const POLL_MAX_ATTEMPTS      = 30                  // 30 × 3s = 90s max
-// Échéance GLOBALE de la cascade, tous fournisseurs confondus. Sans elle, deux
-// tentatives fal pouvaient poller 2 × 90 s : le runtime Edge (~150 s) tuait la
-// fonction APRÈS consume_credits et AVANT refund_credit — crédit débité, pas
-// d'image, jamais remboursé, et pas même une ligne de télémétrie. 110 s laisse
-// ~40 s de marge pour le refund, la télémétrie et la réponse.
-const CASCADE_DEADLINE_MS    = 110_000
-// Bucket `tryon-temp` privé (migration 010) → URL signée courte pour fal.ai.
-// Couvre la file d'attente fal (POLL_MAX_ATTEMPTS × POLL_INTERVAL_MS = 90 s).
+const POLL_INTERVAL_MS       = 2_000
+// Échéance GLOBALE de la cascade, tous fournisseurs confondus. Le runtime Edge
+// tue la fonction vers 150 s : il faut finir AVANT pour rendre le crédit,
+// écrire la télémétrie et répondre (≈ 2 s). Le client iOS attend 180 s : il
+// n'abandonne jamais avant le serveur.
+const CASCADE_DEADLINE_MS    = 125_000
+// Budget par fournisseur (plafonné par l'échéance globale). Mesures réelles
+// (generation_costs, sept.–nov. 2026) : fal NB2 14–30 s ; NB Pro ≤ 40 s.
+//   fal    → 50 s
+//   Gemini → 30 s
+//   OpenAI → le reste (≥ 45 s si les deux premiers ont épuisé leur budget)
+const FAL_BUDGET_MS          = 50_000
+const GEMINI_BUDGET_MS       = 30_000
+const MIN_ATTEMPT_MS         = 15_000
+// Garde pour chaque requête HTTP isolée (soumission fal, statut, résultat).
+const HTTP_STEP_TIMEOUT_MS   = 15_000
+// Bucket `tryon-temp` PRIVÉ → URL signée courte pour fal.ai (couvre FAL_BUDGET_MS).
 const SIGNED_URL_TTL_SECONDS = 300
+
+// Modèles des secours directs, surchargeables sans redéploiement de code
+// (secrets GEMINI_IMAGE_MODEL / OPENAI_IMAGE_MODEL). Au 01/11/2026,
+// /v1/images/edits refuse « gpt-image-1 » (« does not exist ») alors que la
+// clé liste gpt-image-2 : vérifiable via la fonction tryon-health.
+const GEMINI_IMAGE_MODEL = Deno.env.get("GEMINI_IMAGE_MODEL") ?? "gemini-3.1-flash-image-preview"
+const OPENAI_IMAGE_MODEL = Deno.env.get("OPENAI_IMAGE_MODEL") ?? "gpt-image-2"
+
+// Diagnostic : avec l'en-tête x-tryon-debug égal à ce secret, on peut forcer le
+// premier fournisseur (x-tryon-force-provider: gemini | openai) et recevoir le
+// détail des erreurs. Sans le secret, ces en-têtes sont ignorés. Ne contourne
+// jamais le quota.
+const TRYON_DEBUG_TOKEN = Deno.env.get("TRYON_DEBUG_TOKEN") ?? ""
+
+// Message montré par les builds iOS ≤ 10025, qui affichent `error` tel quel
+// derrière « Serveur : ». Les builds ≥ 10026 lisent `code`.
+const USER_MSG_UNAVAILABLE =
+  "L'essayage est momentanément indisponible. Aucun crédit n'a été débité : réessayez dans quelques minutes."
 
 // ── En-têtes plateforme fal.ai (fal.ai/docs/documentation/model-apis/common-parameters)
 //   X-Fal-Store-IO: "0"                    → fal ne stocke pas les payloads JSON
@@ -89,7 +113,6 @@ interface FalModel {
 
 const NANO_BANANA_2: FalModel = { id: "fal-ai/nano-banana-2/edit",              input: "image_urls", costUSD: 0.030 }
 const NANO_BANANA_PRO: FalModel = { id: "fal-ai/gemini-3-pro-image-preview/edit", input: "image_urls", costUSD: 0.100 }
-const FLUX_KONTEXT: FalModel = { id: "fal-ai/flux-pro/kontext",                 input: "image_url",  costUSD: 0.040 }
 
 const FAL_MODELS: Record<string, FalModel> = {
   preview:  NANO_BANANA_2,
@@ -97,22 +120,16 @@ const FAL_MODELS: Record<string, FalModel> = {
   premium:  NANO_BANANA_PRO,
 }
 
-// Cascade de secours (essayée dans l'ordre après le modèle demandé)
-const FAL_FALLBACK_MODELS: FalModel[] = [FLUX_KONTEXT]
-
-// Coûts des fournisseurs de secours hors fal.ai, en dollars par image.
-// ⚠️ ESTIMATIONS, à confirmer sur les factures Google et OpenAI. La colonne
-// `provider` de generation_costs permet de recalculer a posteriori si ces
-// valeurs se révèlent fausses — c'est précisément pourquoi on la stocke.
-/// Nombre maximum d'appels FACTURÉS par crédit consommé : une tentative, plus
-/// une escalade. Au-delà, on abandonne.
-///
-/// Sans ce plafond la cascade pouvait enchaîner cinq fournisseurs — jusqu'à
-/// 0,30 $ pour UN crédit vendu 0,17 € au tarif annuel le plus bas. Une
-/// tentative ratée est facturée au même titre qu'une réussie : deux échecs
-/// avant succès font passer la ligne haute en marge négative.
-const MAX_BILLED_ATTEMPTS = 2
-
+// ── Cascade : UN appel par FOURNISSEUR, jamais deux chez le même ─────────────
+// Avant (v20) : MAX_BILLED_ATTEMPTS = 2 était consommé par NB2 puis NB Pro,
+// tous deux chez fal. Quand le COMPTE fal tombait (solde, clé), les deux
+// échouaient en 0,6 s et Gemini/OpenAI n'étaient jamais essayés — 17 échecs
+// d'affilée le 10/10/2026. Désormais : fal → Gemini direct → OpenAI, chacun
+// une fois, avec un budget de temps propre. Coût max d'un crédit : 0,03 + 0,039
+// + 0,04 ≈ 0,11 $ (standard) — seulement quand les deux premiers échouent.
+//
+// ⚠️ Coûts Google/OpenAI = ESTIMATIONS ; la colonne `provider` de
+// generation_costs permet de recalculer a posteriori.
 const GEMINI_COST_USD = 0.039
 const OPENAI_COST_USD = 0.040
 
@@ -151,6 +168,13 @@ serve(async (req) => {
     }
     return data.signedUrl
   }
+
+  // Débit effectué ? Sert au remboursement si une exception imprévue survient
+  // APRÈS consume_credits (base64 invalide, Storage…) : avant, ce chemin
+  // gardait le crédit sans livrer d'image.
+  let charged = false
+  const debug = TRYON_DEBUG_TOKEN !== "" && req.headers.get("x-tryon-debug") === TRYON_DEBUG_TOKEN
+  const forcedProvider = debug ? (req.headers.get("x-tryon-force-provider") ?? "") : ""
 
   try {
     let rawBodyText: string | undefined
@@ -207,7 +231,7 @@ serve(async (req) => {
               error_domain:  "app_attest",
               error_message: `keyId=${keyId} mode=${APP_ATTEST_MODE}`,
               platform:      "edge",
-            }).catch(() => {})
+            }).then(() => {}, () => {})  // builder Postgrest : PromiseLike, sans .catch
           } else {
             const reason = verifyJson?.reason ?? `http_${verifyRes.status}`
             adminClient.from("monitoring_events").insert({
@@ -216,7 +240,7 @@ serve(async (req) => {
               error_domain:  "app_attest",
               error_message: `keyId=${keyId} reason=${reason} mode=${APP_ATTEST_MODE}`.slice(0, 500),
               platform:      "edge",
-            }).catch(() => {})
+            }).then(() => {}, () => {})  // builder Postgrest : PromiseLike, sans .catch
 
             if (APP_ATTEST_MODE === "enforce") {
               return jsonError("attestation_required", 401)
@@ -271,8 +295,9 @@ serve(async (req) => {
           return jsonError("quota_exceeded", 429)
         }
         console.error("consume_credits DB error:", consumeError)
-        return jsonError("service_unavailable", 503)
+        return jsonError(USER_MSG_UNAVAILABLE, 503, "service_unavailable")
       }
+      charged = true
     }
 
     // ── Upload Storage pour fal.ai (besoin d'une URL fetchable) ─────────────
@@ -326,120 +351,114 @@ serve(async (req) => {
       }
     }
 
-    const promptWithRef = refUrl
-      ? `${generationPrompt}\n\nPRODUCT REFERENCE - IDENTITY IS THE HARD CONSTRAINT: the item to add is EXACTLY the product shown in the SECOND image. Reproduce its design, silhouette, length, proportions, materials, finish, stones and colors, including any asymmetry between the two pieces of a pair. Never substitute, simplify, shorten, split or invent a different piece. If any other instruction cannot be satisfied at the same time as this one, break that other instruction - never this one. A faithful product rendered imperfectly is a success; a well-composed image showing different jewelry is a total failure.\n\nIGNORE THE REFERENCE FRAMING: the second image is a macro shot taken a few centimeters from the lens, so the object fills the frame. It may also show a display card, an easel, a stand, packaging or a QR code - reproduce ONLY the jewelry itself, never its support. Its apparent size there carries NO information about its real size. Never scale the piece to match how big it looks in that image.\n\nSCALE BRIDGE - MEASURE, DO NOT GUESS: real jewelry is built from thin metal. In the reference, the post, ear wire, hoop wire, clasp or chain link is about 1 mm thick in reality; take that as your unit, read every other dimension of the product as a multiple of it, and keep those multiples exactly. Then place the piece on the person using the body as the ruler: an adult ear is about 6 cm tall, an earlobe about 1.5 cm, an eye about 3 cm wide, a finger about 1.8 cm wide, a wrist about 16 cm around. If the piece shows no thin metal, use the earlobe as the ruler instead.\n\nTHE RESULT OF THAT MEASUREMENT IS ALWAYS CORRECT: a stud stays a tiny point of light on the lobe, smaller than the iris. A wide hoop stays wide. A long drop earring stays long and hangs below the jawline onto the neck - expected, not an error. No outside rule caps or floors the size; the only wrong size is one that disagrees with the reference's own proportions. Scale the object as one rigid unit - never stretch, thin, crop or truncate one part relative to another.\n\nREMOVE WHAT IS ALREADY WORN: if the person in the first photo already wears jewelry on the same spot (earrings, studs, hoops, a necklace, a ring), remove it completely and leave bare skin before placing the product. The final image must show the product and nothing else.\n\nPLACE IT LIKE A REAL OBJECT: attached where the real piece attaches (through the earlobe, on its chain in the hollow of the neck, around the finger), hanging straight down under gravity with the weight and drape of its actual material, lit by the scene's own light, with a soft contact shadow on the skin and correct occlusion by hair and ear. If the piece at its true size does not fit the crop, widen the framing. Change the framing, never the jewel.`
-      : generationPrompt
+    // Consignes « produit = 2e image ». Pour fal, valables seulement si l'URL
+    // signée de la référence existe ; pour Gemini/OpenAI (octets envoyés en
+    // direct), dès qu'une référence valide est fournie.
+    const promptWithProductRef = `${generationPrompt}\n\nPRODUCT REFERENCE - IDENTITY IS THE HARD CONSTRAINT: the item to add is EXACTLY the product shown in the SECOND image. Reproduce its design, silhouette, length, proportions, materials, finish, stones and colors, including any asymmetry between the two pieces of a pair. Never substitute, simplify, shorten, split or invent a different piece. If any other instruction cannot be satisfied at the same time as this one, break that other instruction - never this one. A faithful product rendered imperfectly is a success; a well-composed image showing different jewelry is a total failure.\n\nIGNORE THE REFERENCE FRAMING: the second image is a macro shot taken a few centimeters from the lens, so the object fills the frame. It may also show a display card, an easel, a stand, packaging or a QR code - reproduce ONLY the jewelry itself, never its support. Its apparent size there carries NO information about its real size. Never scale the piece to match how big it looks in that image.\n\nSCALE BRIDGE - MEASURE, DO NOT GUESS: real jewelry is built from thin metal. In the reference, the post, ear wire, hoop wire, clasp or chain link is about 1 mm thick in reality; take that as your unit, read every other dimension of the product as a multiple of it, and keep those multiples exactly. Then place the piece on the person using the body as the ruler: an adult ear is about 6 cm tall, an earlobe about 1.5 cm, an eye about 3 cm wide, a finger about 1.8 cm wide, a wrist about 16 cm around. If the piece shows no thin metal, use the earlobe as the ruler instead.\n\nTHE RESULT OF THAT MEASUREMENT IS ALWAYS CORRECT: a stud stays a tiny point of light on the lobe, smaller than the iris. A wide hoop stays wide. A long drop earring stays long and hangs below the jawline onto the neck - expected, not an error. No outside rule caps or floors the size; the only wrong size is one that disagrees with the reference's own proportions. Scale the object as one rigid unit - never stretch, thin, crop or truncate one part relative to another.\n\nREMOVE WHAT IS ALREADY WORN: if the person in the first photo already wears jewelry on the same spot (earrings, studs, hoops, a necklace, a ring), remove it completely and leave bare skin before placing the product. The final image must show the product and nothing else.\n\nPLACE IT LIKE A REAL OBJECT: attached where the real piece attaches (through the earlobe, on its chain in the hollow of the neck, around the finger), hanging straight down under gravity with the weight and drape of its actual material, lit by the scene's own light, with a soft contact shadow on the skin and correct occlusion by hair and ear. If the piece at its true size does not fit the crop, widen the framing. Change the framing, never the jewel.`
+    const promptWithRef = refUrl ? promptWithProductRef : generationPrompt
+    const directPrompt  = hasValidRef ? promptWithProductRef : generationPrompt
 
-    // ── Cascade de fournisseurs ───────────────────────────────────────────────
+    // ── Cascade de fournisseurs : fal → Gemini → OpenAI, une fois chacun ─────
     let resultBase64: string | null = null
     let provider = ""
     const errors: string[] = []
 
-    // Comptabilité du coût RÉEL de cette génération. Un appel exécuté est
-    // compté comme facturé même s'il échoue : hypothèse pessimiste, assumée —
-    // mieux vaut surestimer le coût que fonder un prix sur une sous-estimation.
+    // Coût RÉEL : un appel exécuté compte comme facturé même s'il échoue
+    // (hypothèse pessimiste, assumée).
     const costT0 = Date.now()
     const deadline = costT0 + CASCADE_DEADLINE_MS
+    const remaining = () => deadline - Date.now()
     let costAttempts = 0
     let costUSD = 0
 
-    // ── Fournisseur 1 : fal.ai (NB2 → NB Pro → Flux Kontext) ─────────────────
-    if (signedUrl) {
-      const cascade: FalModel[] = [falConfig]
-      // Escalade vers l'autre Nano Banana si le modèle demandé n'est pas lui
-      const alternate = falConfig.id === NANO_BANANA_PRO.id ? NANO_BANANA_2 : NANO_BANANA_PRO
-      cascade.push(alternate, ...FAL_FALLBACK_MODELS)
+    type Step = { name: string, enabled: boolean, cost: number, run: (until: number) => Promise<string> }
+    const steps: Step[] = [
+      {
+        name: falConfig.id,
+        enabled: Boolean(signedUrl) && Boolean(FAL_API_KEY),
+        cost: falConfig.costUSD,
+        run: (until) => generateWithFal(falConfig, signedUrl!, refUrl, promptWithRef, aspectRatio, until),
+      },
+      {
+        name: `gemini:${GEMINI_IMAGE_MODEL}`,
+        enabled: Boolean(GOOGLE_API_KEY),
+        cost: GEMINI_COST_USD,
+        run: (until) => generateWithGemini(imageBase64, directPrompt, aspectRatio,
+          hasValidRef ? referenceImageBase64 : null, until),
+      },
+      {
+        name: `openai:${OPENAI_IMAGE_MODEL}`,
+        enabled: Boolean(OPENAI_API_KEY),
+        cost: OPENAI_COST_USD,
+        run: (until) => generateWithOpenAI(imageBase64, hasValidRef ? referenceImageBase64 : null,
+          directPrompt, until),
+      },
+    ]
+    // Diagnostic uniquement (secret requis) : faire partir la cascade plus loin.
+    if (forcedProvider === "gemini") steps.splice(0, 1)
+    if (forcedProvider === "openai") steps.splice(0, 2)
 
-      for (const cfg of cascade) {
-        if (costAttempts >= MAX_BILLED_ATTEMPTS) break
-        if (Date.now() >= deadline) break
-        costAttempts += 1
-        costUSD += cfg.costUSD
-        try {
-          resultBase64 = await generateWithFal(cfg, signedUrl, refUrl, promptWithRef, aspectRatio, deadline)
-          provider = cfg.id
-          break // succès → on sort de la cascade
-        } catch (err) {
-          errors.push(`fal ${cfg.id}: ${String(err)}`)
-          console.warn(`fal ${cfg.id} failed:`, err)
-        }
+    const budgets: Record<number, number> = { 0: FAL_BUDGET_MS, 1: GEMINI_BUDGET_MS }
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]
+      if (!step.enabled) { errors.push(`${step.name}: skipped (not configured)`); continue }
+      const left = remaining()
+      if (left < MIN_ATTEMPT_MS) { errors.push(`${step.name}: skipped (no time left)`); break }
+      const isLast = steps.slice(i + 1).every((s) => !s.enabled)
+      const budget = isLast ? left : Math.min(budgets[i] ?? left, left - MIN_ATTEMPT_MS)
+      const until = Date.now() + Math.max(budget, MIN_ATTEMPT_MS)
+      costAttempts += 1
+      costUSD += step.cost
+      const t0 = Date.now()
+      try {
+        resultBase64 = await step.run(Math.min(until, deadline))
+        provider = step.name.startsWith("gemini:") ? "gemini-3.1-flash-image"
+          : step.name.startsWith("openai:") ? `openai-${OPENAI_IMAGE_MODEL}`
+          : step.name
+        if (errors.length) console.warn(`[tryon-generate] fell back to ${step.name}. Previous: ${errors.join(" | ")}`)
+        break
+      } catch (err) {
+        errors.push(`${step.name} (${Date.now() - t0} ms): ${String(err).slice(0, 300)}`)
+        console.warn(`[tryon-generate] ${step.name} failed:`, err)
       }
-
     }
 
-    // Nettoyage Storage — INCONDITIONNEL : tout chemin uploadé est retiré, que
-    // la cascade fal ait tourné ou non. Loggé en cas d'échec pour détecter les
-    // fuites.
+    // Nettoyage Storage — INCONDITIONNEL et ATTENDU : en fire-and-forget le
+    // runtime pouvait s'arrêter après la réponse et laisser des photos de
+    // visage dans tryon-temp (4 orphelins trouvés le 01/11/2026).
     if (uploadedPaths.length > 0) {
-      adminClient.storage.from(STORAGE_BUCKET).remove(uploadedPaths).then((res: { error?: unknown }) => {
+      try {
+        const res = await adminClient.storage.from(STORAGE_BUCKET).remove(uploadedPaths)
         if (res?.error) console.error(`[tryon-generate] Storage cleanup failed (orphaned: ${uploadedPaths.join(",")}):`, res.error)
-      })
-    }
-
-    // ── Fournisseur 2 : Google Gemini ─────────────────────────────────────────
-    if (!resultBase64 && GOOGLE_API_KEY && costAttempts < MAX_BILLED_ATTEMPTS && Date.now() < deadline) {
-      costAttempts += 1
-      costUSD += GEMINI_COST_USD
-      try {
-        resultBase64 = await generateWithGemini(imageBase64, promptWithRef, aspectRatio, hasValidRef ? referenceImageBase64 : null)
-        provider = "gemini-3.1-flash-image"
-        console.warn(`Fell back to Gemini. fal errors: ${errors.join(" | ")}`)
-      } catch (e3) {
-        errors.push(`Gemini: ${String(e3)}`)
-        console.warn("Gemini fallback failed:", e3)
-      }
-    }
-
-    // ── Fournisseur 3 : OpenAI GPT Image ──────────────────────────────────────
-    if (!resultBase64 && OPENAI_API_KEY && costAttempts < MAX_BILLED_ATTEMPTS && Date.now() < deadline) {
-      costAttempts += 1
-      costUSD += OPENAI_COST_USD
-      try {
-        resultBase64 = await generateWithOpenAI(imageBase64, generationPrompt)
-        provider = "openai-gpt-image-1"
-        console.warn(`Fell back to OpenAI. Previous errors: ${errors.join(" | ")}`)
-      } catch (e4) {
-        errors.push(`OpenAI: ${String(e4)}`)
-        console.error("All providers failed:", errors)
+      } catch (cleanupErr) {
+        console.error(`[tryon-generate] Storage cleanup threw (orphaned: ${uploadedPaths.join(",")}):`, cleanupErr)
       }
     }
 
     // Télémétrie du coût réel — une ligne par génération, succès OU échec.
-    // Fire-and-forget : elle ne doit JAMAIS faire échouer une génération que
-    // l'utilisatrice a déjà payée en crédit.
-    adminClient.from("generation_costs").insert({
-      user_id:     userId,
-      tier:        model ?? "standard",
-      provider:    provider || "none",
-      attempts:    costAttempts,
-      cost_usd:    Number(costUSD.toFixed(5)),
-      duration_ms: Date.now() - costT0,
-      success:     Boolean(resultBase64),
-    }).then((res: { error?: unknown }) => {
+    // Attendue (courte) pour ne pas être coupée par la fin de la requête ;
+    // une erreur ici n'empêche jamais la réponse.
+    try {
+      const res = await adminClient.from("generation_costs").insert({
+        user_id:     userId,
+        tier:        model ?? "standard",
+        provider:    provider || "none",
+        attempts:    costAttempts,
+        cost_usd:    Number(costUSD.toFixed(5)),
+        duration_ms: Date.now() - costT0,
+        success:     Boolean(resultBase64),
+      })
       if (res?.error) console.error("[tryon-generate] cost telemetry failed:", res.error)
-    })
+    } catch (telemetryErr) {
+      console.error("[tryon-generate] cost telemetry threw:", telemetryErr)
+    }
 
     if (!resultBase64) {
-      // Rendre le crédit AVANT de lever : il a été débité en amont comme garde
-      // atomique du quota, mais l'utilisatrice n'a reçu aucune image. Facturer
-      // un service non rendu, c'est une demande de remboursement et un avis à
-      // une étoile — sur une app qui n'en a encore aucun.
-      // Les comptes illimités n'ont rien payé : rien à rendre.
-      if (!isUnlimitedEmail(user.email)) {
-        const { error: refundError } = await adminClient.rpc("refund_credit", {
-          p_user_id: userId,
-          p_amount:  1,
-        })
-        if (refundError) {
-          // Ne pas masquer l'échec de génération par celui du remboursement,
-          // mais le tracer : c'est un crédit perdu pour quelqu'un.
-          console.error(`[tryon-generate] REFUND FAILED for ${userId}:`, refundError)
-        }
-      }
-
-      // Logger les détails côté serveur uniquement — jamais exposer au client
+      // Rendre le crédit : débité en amont comme garde atomique du quota, mais
+      // aucune image livrée.
+      await refundIfCharged()
       console.error("[tryon-generate] All providers failed:", errors)
-      throw new Error("generation_failed")
+      return jsonError(USER_MSG_UNAVAILABLE, 503, "providers_unavailable", debug ? errors : undefined)
     }
 
     return new Response(JSON.stringify({ result: resultBase64, provider }), {
@@ -448,12 +467,24 @@ serve(async (req) => {
     })
 
   } catch (e) {
-    const msg = String(e)
-    if (msg.includes("quota_exceeded") || msg.includes("QUOTA_EXCEEDED")) return jsonError("quota_exceeded", 429)
-    if (msg.includes("unauthorized") || msg.includes("401"))               return jsonError("unauthorized", 401)
-    // Logger le détail interne côté serveur — retourner un message opaque au client
+    // Exception imprévue (JSON invalide, base64 corrompu, Storage…). Si le
+    // crédit a déjà été pris, on le rend avant de répondre.
+    await refundIfCharged()
     console.error("[tryon-generate] Unhandled error:", e)
-    return jsonError("Image generation temporarily unavailable. Please try again.", 500)
+    return jsonError(USER_MSG_UNAVAILABLE, 500, "internal_error")
+  }
+
+  async function refundIfCharged(): Promise<void> {
+    if (!charged) return
+    charged = false
+    const { error: refundError } = await adminClient.rpc("refund_credit", {
+      p_user_id: userId,
+      p_amount:  1,
+    })
+    if (refundError) {
+      // Un crédit perdu pour quelqu'un : tracé, jamais masqué.
+      console.error(`[tryon-generate] REFUND FAILED for ${userId}:`, refundError)
+    }
   }
 })
 
@@ -479,18 +510,29 @@ function withTryOnFramingPrompt(prompt: string, aspectRatio: string): string {
   return `${prompt}\n\nOUTPUT FRAMING: Vertical ${aspectRatio} portrait (mobile story). Keep the same framing and camera distance as the input photo: a close-up stays a close-up, a full-body shot stays full-body. Never zoom out wider than the input photo. Follow the pose instructions above exactly. Do not output a square 1:1 crop.`
 }
 
+/// Erreur de COMPTE fal (clé refusée, solde épuisé, accès bloqué) : inutile
+/// d'insister chez fal, on passe tout de suite au fournisseur suivant.
+function isFalAccountError(status: number): boolean {
+  return status === 401 || status === 402 || status === 403
+}
+
+async function fetchStep(url: string, init: RequestInit, until: number): Promise<Response> {
+  const ms = Math.max(1_000, Math.min(HTTP_STEP_TIMEOUT_MS, until - Date.now()))
+  return await fetch(url, { ...init, signal: AbortSignal.timeout(ms) })
+}
+
 async function generateWithFal(
   cfg: FalModel,
   imageUrl: string,
   refUrl: string | null,
   prompt: string,
-  aspectRatio: string
-, deadline: number): Promise<string> {
-  // Schéma d'entrée par famille (vérifié fal.ai/models/*/api) :
+  aspectRatio: string,
+  until: number,
+): Promise<string> {
+  // Schéma d'entrée (vérifié fal.ai/models/*/api) :
   //   nano-banana-2/edit & gemini-3-pro-image-preview/edit → image_urls: [..]
-  //   flux-pro/kontext                                     → image_url: ".."
   // Multi-images : [photo personne, photo produit] — le prompt désigne la 2e
-  // image comme référence produit. flux-kontext ne prend qu'une seule image.
+  // image comme référence produit.
   const input: Record<string, unknown> = {
     prompt,
     aspect_ratio:  aspectRatio,
@@ -500,8 +542,7 @@ async function generateWithFal(
   if (cfg.input === "image_urls") input.image_urls = refUrl ? [imageUrl, refUrl] : [imageUrl]
   else                            input.image_url  = imageUrl
 
-  // Soumission en file (queue.fal.run) — les URLs de suivi sont renvoyées
-  const submitRes = await fetch(`${FAL_QUEUE_URL}/${cfg.id}`, {
+  const submitRes = await fetchStep(`${FAL_QUEUE_URL}/${cfg.id}`, {
     method: "POST",
     headers: {
       "Authorization": `Key ${FAL_API_KEY}`,
@@ -509,74 +550,78 @@ async function generateWithFal(
       ...FAL_PRIVACY_HEADERS,
     },
     body: JSON.stringify(input),
-  })
+  }, until)
   if (!submitRes.ok) {
     const err = await submitRes.text().catch(() => "")
-    throw new Error(`fal submit HTTP ${submitRes.status}: ${err.slice(0, 300)}`)
+    const kind = isFalAccountError(submitRes.status) ? "fal ACCOUNT error" : "fal submit"
+    throw new Error(`${kind} HTTP ${submitRes.status}: ${err.slice(0, 300)}`)
   }
   const submitted = await submitRes.json()
   const statusUrl:   string | undefined = submitted.status_url
   const responseUrl: string | undefined = submitted.response_url
+  const cancelUrl:   string | undefined = submitted.cancel_url
   if (!statusUrl || !responseUrl) throw new Error("fal: no status/response URL in submit response")
 
-  // Polling du statut
-  for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt++) {
-    // L'échéance globale prime sur le compteur local : deux tentatives se
-    // PARTAGENT le budget au lieu de l'additionner.
-    if (Date.now() >= deadline) throw new Error("fal budget exceeded (cascade deadline)")
-    await sleep(POLL_INTERVAL_MS)
+  try {
+    while (Date.now() + POLL_INTERVAL_MS < until) {
+      await sleep(POLL_INTERVAL_MS)
 
-    const statusRes = await fetch(statusUrl, {
-      headers: { "Authorization": `Key ${FAL_API_KEY}` },
-    })
-    const status = (await statusRes.json()).status as string | undefined
-
-    if (status === "COMPLETED") {
-      const res = await fetch(responseUrl, {
+      const statusRes = await fetchStep(statusUrl, {
         headers: { "Authorization": `Key ${FAL_API_KEY}` },
-      })
-      if (!res.ok) throw new Error(`fal result HTTP ${res.status}`)
-      const json = await res.json()
-      const outputUrl: string | undefined =
-        json.images?.[0]?.url ?? json.image?.url ?? json.output?.[0]?.url
-      if (!outputUrl) throw new Error("fal: job done but no image URL in response")
+      }, until)
+      if (isFalAccountError(statusRes.status)) throw new Error(`fal ACCOUNT error on status HTTP ${statusRes.status}`)
+      const status = (await statusRes.json().catch(() => ({}))).status as string | undefined
 
-      // L'ACL initiale "forbid" ferme le fichier CDN aux tiers ; le propriétaire
-      // de la clé garde l'accès, d'où le repli authentifié si l'appel anonyme
-      // est refusé (403/404).
-      let imgRes = await fetch(outputUrl)
-      if (imgRes.status === 403 || imgRes.status === 404) {
-        imgRes = await fetch(outputUrl, { headers: { "Authorization": `Key ${FAL_API_KEY}` } })
+      if (status === "COMPLETED") {
+        const res = await fetchStep(responseUrl, {
+          headers: { "Authorization": `Key ${FAL_API_KEY}` },
+        }, until + 10_000)
+        if (!res.ok) throw new Error(`fal result HTTP ${res.status}`)
+        const json = await res.json()
+        const outputUrl: string | undefined =
+          json.images?.[0]?.url ?? json.image?.url ?? json.output?.[0]?.url
+        if (!outputUrl) throw new Error("fal: job done but no image URL in response")
+
+        // ACL initiale "forbid" : repli authentifié si l'appel anonyme est refusé.
+        let imgRes = await fetchStep(outputUrl, {}, until + 10_000)
+        if (imgRes.status === 403 || imgRes.status === 404) {
+          imgRes = await fetchStep(outputUrl, { headers: { "Authorization": `Key ${FAL_API_KEY}` } }, until + 10_000)
+        }
+        if (!imgRes.ok) throw new Error(`fal: image download failed ${imgRes.status}`)
+        return bytesToBase64(new Uint8Array(await imgRes.arrayBuffer()))
       }
-      if (!imgRes.ok) throw new Error(`fal: image download failed ${imgRes.status}`)
-      return bytesToBase64(new Uint8Array(await imgRes.arrayBuffer()))
-    }
 
-    if (status === "FAILED" || status === "ERROR" || status === "CANCELLED") {
-      throw new Error(`fal job failed with status: ${status}`)
+      if (status === "FAILED" || status === "ERROR" || status === "CANCELLED") {
+        throw new Error(`fal job failed with status: ${status}`)
+      }
+      // IN_QUEUE / IN_PROGRESS → on continue
     }
-    // IN_QUEUE / IN_PROGRESS → on continue
+    throw new Error(`fal timed out (budget ${Math.round((until - Date.now()) / 1000)} s left)`)
+  } catch (e) {
+    // Libère la file fal si on abandonne (évite une génération facturée pour rien).
+    if (cancelUrl) {
+      fetch(cancelUrl, { method: "PUT", headers: { "Authorization": `Key ${FAL_API_KEY}` },
+        signal: AbortSignal.timeout(3_000) }).catch(() => {})
+    }
+    throw e
   }
-
-  throw new Error(`fal job timed out after ${POLL_MAX_ATTEMPTS * POLL_INTERVAL_MS / 1000}s`)
 }
 
-// ─── Google Gemini 3.1 Flash Image : sauvetage ───────────────────────────────
+// ─── Google Gemini (Nano Banana 2 direct) : secours n°1 ─────────────────────
 
 async function generateWithGemini(
   imageBase64: string,
   prompt: string,
   aspectRatio: string,
-  referenceImageBase64: string | null = null
+  referenceImageBase64: string | null,
+  until: number,
 ): Promise<string> {
   if (!GOOGLE_API_KEY) throw new Error("GOOGLE_API_KEY not configured")
 
   // Modèle image dédié + imageConfig.aspectRatio (sinon sortie souvent 1:1).
-  // gemini-3.1-flash-image-preview (Nano Banana 2) = lignée courante ;
-  // gemini-2.0-flash-preview-image-generation et 2.5-flash-image sont dépréciés
-  // (arrêt 2.5-flash-image le 2 oct 2026).
+  // gemini-2.5-flash-image est arrêté depuis le 2 oct 2026.
   const res = await fetch(
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image-preview:generateContent",
+    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_IMAGE_MODEL}:generateContent`,
     {
       method: "POST",
       headers: {
@@ -598,12 +643,13 @@ async function generateWithGemini(
           imageConfig: { aspectRatio },
         },
       }),
+      signal: AbortSignal.timeout(Math.max(1_000, until - Date.now())),
     }
   )
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}))
-    throw new Error(`Gemini HTTP ${res.status}: ${JSON.stringify(err)}`)
+    const err = await res.text().catch(() => "")
+    throw new Error(`Gemini HTTP ${res.status}: ${err.slice(0, 300)}`)
   }
 
   const json = await res.json()
@@ -612,50 +658,55 @@ async function generateWithGemini(
     (p.inlineData as Record<string, string> | undefined)?.mimeType?.startsWith("image/")
   )
 
-  if (!imgPart) throw new Error("Gemini: no image part in response")
+  if (!imgPart) {
+    const reason = json.candidates?.[0]?.finishReason ?? json.promptFeedback?.blockReason ?? "unknown"
+    throw new Error(`Gemini: no image part in response (reason: ${reason})`)
+  }
   return (imgPart.inlineData as Record<string, string>).data
 }
 
-// ─── OpenAI GPT Image 1 : dernier recours ────────────────────────────────────
+// ─── OpenAI GPT Image : secours n°2 ─────────────────────────────────────────
 
-async function generateWithOpenAI(imageBase64: string, prompt: string): Promise<string> {
+async function generateWithOpenAI(
+  imageBase64: string,
+  referenceImageBase64: string | null,
+  prompt: string,
+  until: number,
+): Promise<string> {
   if (!OPENAI_API_KEY) throw new Error("OPENAI_API_KEY not configured")
 
-  const imageBytes = base64ToBytes(imageBase64)
-  const formData   = new FormData()
-  formData.append("model", "gpt-image-1")
-  formData.append("prompt", prompt)
+  const formData = new FormData()
+  formData.append("model", OPENAI_IMAGE_MODEL)
+  formData.append("prompt", prompt.slice(0, 32_000))
   formData.append("n", "1")
-  // OpenAI gpt-image-1 supporte 1024x1024, 1024x1536 (portrait), 1536x1024.
-  // 1024x1536 = ratio 2:3 — le plus proche de 9:16 que l'API accepte.
+  // Tailles acceptées : 1024x1024, 1024x1536 (portrait), 1536x1024.
+  // 1024x1536 = 2:3, le plus proche de 9:16.
   formData.append("size", "1024x1536")
-  formData.append(
-    "image",
-    new Blob([imageBytes], { type: "image/png" }),
-    "image.png"
-  )
+  // Plusieurs images via image[] : 1re = la personne, 2e = le produit.
+  formData.append("image[]", new Blob([base64ToBytes(imageBase64)], { type: "image/jpeg" }), "person.jpg")
+  if (referenceImageBase64) {
+    formData.append("image[]", new Blob([base64ToBytes(referenceImageBase64)], { type: "image/jpeg" }), "product.jpg")
+  }
 
   const res = await fetch("https://api.openai.com/v1/images/edits", {
     method: "POST",
     headers: { "Authorization": `Bearer ${OPENAI_API_KEY}` },
     body: formData,
+    signal: AbortSignal.timeout(Math.max(1_000, until - Date.now())),
   })
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}))
-    throw new Error(`OpenAI HTTP ${res.status}: ${JSON.stringify(err)}`)
+    const err = await res.text().catch(() => "")
+    throw new Error(`OpenAI HTTP ${res.status}: ${err.slice(0, 300)}`)
   }
 
   const json = await res.json()
-
-  // gpt-image-1 retourne b64_json par défaut
   const b64 = json.data?.[0]?.b64_json as string | undefined
   if (b64) return b64
 
-  // Fallback URL (dall-e-3 / autres modèles)
   const imgUrl = json.data?.[0]?.url as string | undefined
   if (imgUrl) {
-    const imgRes = await fetch(imgUrl)
+    const imgRes = await fetch(imgUrl, { signal: AbortSignal.timeout(10_000) })
     if (!imgRes.ok) throw new Error(`OpenAI: image download failed ${imgRes.status}`)
     return bytesToBase64(new Uint8Array(await imgRes.arrayBuffer()))
   }
@@ -665,7 +716,7 @@ async function generateWithOpenAI(imageBase64: string, prompt: string): Promise<
 
 // ─── Utilitaires ─────────────────────────────────────────────────────────────
 
-function base64ToBytes(b64: string): Uint8Array {
+function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64)
   const buf = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i)
@@ -685,8 +736,11 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-function jsonError(msg: string, status: number): Response {
-  return new Response(JSON.stringify({ error: msg }), {
+// `error` : lu tel quel par les builds iOS ≤ 10025 (« quota_exceeded » et
+// « unauthorized » y sont des mots-clés, tout le reste est affiché).
+// `code`  : identifiant stable lu par les builds ≥ 10026.
+function jsonError(msg: string, status: number, code: string = msg, details?: string[]): Response {
+  return new Response(JSON.stringify(details ? { error: msg, code, details } : { error: msg, code }), {
     status,
     headers: { "Content-Type": "application/json", ...CORS }
   })

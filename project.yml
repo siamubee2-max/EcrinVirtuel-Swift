@@ -15,7 +15,7 @@ settings:
     IPHONEOS_DEPLOYMENT_TARGET: "18.0"
     TARGETED_DEVICE_FAMILY: "1"
     MARKETING_VERSION: "1.1.0"
-    CURRENT_PROJECT_VERSION: "10026"
+    CURRENT_PROJECT_VERSION: "10027"
 
 packages:
   RevenueCat:
@@ -40,8 +40,14 @@ targets:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        # XcodeGen rewrites Info.plist from this block: a usage key present only in
+        # the plist is dropped on the next `xcodegen generate`. That is how
+        # NSPhotoLibraryAddUsageDescription vanished in ed529f8 — and iOS kills the
+        # app on "Enregistrer dans Photos" without it. Guarded in CI by
+        # scripts/check-info-plist-keys.py. FR/EN text: Sources/Resources/InfoPlist.xcstrings.
         NSPhotoLibraryUsageDescription: "L'Écrin Virtuel utilise vos photos pour l'essayage virtuel de bijoux."
-        NSCameraUsageDescription: "L'Écrin Virtuel utilise la caméra pour l'essayage virtuel de bijoux en temps réel."
+        NSPhotoLibraryAddUsageDescription: "L'Écrin Virtuel enregistre vos essayages dans votre photothèque quand vous le demandez."
+        NSCameraUsageDescription: "L'Écrin Virtuel utilise la caméra pour prendre la photo de votre essayage virtuel."
         NSLocationWhenInUseUsageDescription: "L'Écrin Virtuel utilise votre position pour vous proposer un look adapté à la météo de votre ville."
         CFBundleDisplayName: "L'Écrin"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"

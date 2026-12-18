@@ -1,4 +1,4 @@
-# Nouveautés de la version 1.1.0 (build 10026)
+# Nouveautés de la version 1.1.0 (build 10027)
 
 Texte du champ « Nouveautés de cette version » dans App Store Connect, une langue par localisation.
 
