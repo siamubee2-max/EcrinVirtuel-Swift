@@ -20,7 +20,7 @@ settings:
 packages:
   RevenueCat:
     url: https://github.com/RevenueCat/purchases-ios
-    from: "5.0.0"
+    from: "5.114.0"
   Supabase:
     url: https://github.com/supabase/supabase-swift
     from: "2.0.0"

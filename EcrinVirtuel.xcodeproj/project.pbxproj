@@ -288,7 +288,6 @@
 		45107E59A80FE4F40F0D9996 /* SnapshotFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotFrame.swift; sourceTree = "<group>"; };
 		45D4BA3011E1CF2C01AB8F9E /* CreditsPack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreditsPack.swift; sourceTree = "<group>"; };
 		4627B06D220054F7C7FF83AC /* GenerationProgressView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GenerationProgressView.swift; sourceTree = "<group>"; };
-		4821BDF0086E7EB9E0D2CEA3 /* Secrets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Secrets.xcconfig; sourceTree = "<group>"; };
 		4864A19D25AFCBFB423F03A2 /* ProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileView.swift; sourceTree = "<group>"; };
 		4A83F4941B47FBFDBC66614F /* PoseSelectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoseSelectorView.swift; sourceTree = "<group>"; };
 		4DB23CD48E0D5DEBA0463A37 /* MoodBoardResultView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoodBoardResultView.swift; sourceTree = "<group>"; };
@@ -389,6 +388,7 @@
 		D42928B60E00181FDDC854CD /* BrandedShareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrandedShareSheet.swift; sourceTree = "<group>"; };
 		D71D741A88B2F384B0B597F9 /* FashionItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FashionItem.swift; sourceTree = "<group>"; };
 		D84F512790594142C6FEE913 /* ProportionGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProportionGuide.swift; sourceTree = "<group>"; };
+		DA630327E6A4BB7B68789B37 /* Secrets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Secrets.xcconfig; sourceTree = "<group>"; };
 		DB066189D92435DFDE463BD2 /* AddWardrobeItemSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddWardrobeItemSheet.swift; sourceTree = "<group>"; };
 		DB49C45B61F334493B0929F9 /* AppleSignInNonce.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSignInNonce.swift; sourceTree = "<group>"; };
 		DB4D9093FA873CD6EE4E110F /* StoneDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoneDetailView.swift; sourceTree = "<group>"; };
@@ -447,15 +447,6 @@
 			path = Onboarding;
 			sourceTree = "<group>";
 		};
-		021D81D6A63E0A26F9EFE979 /* release-1.1.0 */ = {
-			isa = PBXGroup;
-			children = (
-				4821BDF0086E7EB9E0D2CEA3 /* Secrets.xcconfig */,
-			);
-			name = "release-1.1.0";
-			path = .;
-			sourceTree = "<group>";
-		};
 		04FD298B405BA19622DF9A66 /* Backgrounds */ = {
 			isa = PBXGroup;
 			children = (
@@ -465,6 +456,15 @@
 				63984EE71ACEB24E5D43D84E /* BackgroundViewModel.swift */,
 			);
 			path = Backgrounds;
+			sourceTree = "<group>";
+		};
+		063BD9E6CA003BC0DBFFE914 /* EcrinVirtuel-Swift */ = {
+			isa = PBXGroup;
+			children = (
+				DA630327E6A4BB7B68789B37 /* Secrets.xcconfig */,
+			);
+			name = "EcrinVirtuel-Swift";
+			path = .;
 			sourceTree = "<group>";
 		};
 		18CF9288D0E1D045FE5F9A94 /* Credits */ = {
@@ -596,7 +596,7 @@
 		4EA2D7F5616118238D5B08E2 = {
 			isa = PBXGroup;
 			children = (
-				021D81D6A63E0A26F9EFE979 /* release-1.1.0 */,
+				063BD9E6CA003BC0DBFFE914 /* EcrinVirtuel-Swift */,
 				8B40B56ABED459C4A62E3375 /* Sources */,
 				A0ACD667394E4EB892FBBE33 /* Tests */,
 				86B3E6A2EC923043D9D881CB /* UITests */,
@@ -1336,7 +1336,7 @@
 /* Begin XCBuildConfiguration section */
 		0CA8F3C0E2D630583C5E3701 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 4821BDF0086E7EB9E0D2CEA3 /* Secrets.xcconfig */;
+			baseConfigurationReference = DA630327E6A4BB7B68789B37 /* Secrets.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Sources/App/EcrinVirtuel.entitlements;
@@ -1535,7 +1535,7 @@
 		};
 		DD5BD28CA251BAC24071AC8A /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 4821BDF0086E7EB9E0D2CEA3 /* Secrets.xcconfig */;
+			baseConfigurationReference = DA630327E6A4BB7B68789B37 /* Secrets.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Sources/App/EcrinVirtuel.entitlements;
@@ -1616,7 +1616,7 @@
 			repositoryURL = "https://github.com/RevenueCat/purchases-ios";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 5.0.0;
+				minimumVersion = 5.114.0;
 			};
 		};
 		E8FA122B15A587585BE134ED /* XCRemoteSwiftPackageReference "supabase-swift" */ = {
