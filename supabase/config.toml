@@ -54,3 +54,8 @@ verify_jwt = true
 # no Supabase JWT) → verification must stay off.
 [functions.revenuecat-webhook]
 verify_jwt = false
+
+# daily-look-admin is called by the owner's local script with a dedicated
+# x-admin-secret header (no Supabase JWT) → verification must stay off.
+[functions.daily-look-admin]
+verify_jwt = false
