@@ -24,7 +24,7 @@ par lui** avant publication.
 
 - Une image de mode neuve chaque jour, visible dès l'ouverture de l'app.
 - Une notification du matin qui nomme le look du jour.
-- Chaque pièce du look est identifiée ; celles du catalogue s'essaient sur soi.
+- Chaque pièce du look est identifiée ; les pièces réelles du catalogue s'essaient sur soi, les pièces imaginées sont montrées comme inspiration.
 - Aucune image publiée sans validation humaine.
 - Coût de génération indépendant du nombre d'utilisateurs.
 - Savoir si le rendez-vous fonctionne (vues et essais par jour).
@@ -91,7 +91,7 @@ Table `daily_looks` :
 | `status` | text | `draft` ou `published` |
 | `title` | jsonb | titre court par langue : `{"fr": "Trench camel et créoles dorées", "en": "…", …}` |
 | `image_path` | text | chemin dans le bucket `daily-looks` |
-| `model_ref` | uuid | mannequin utilisé : `id` d'une ligne `body_parts` globale (`user_id IS NULL`) de type `corps_entier` — 17 existent au 21/12/2026, toutes avec image |
+| `model_ref` | uuid, nullable | mannequin utilisé (nul = mannequin inventé) : `id` d'une ligne `body_parts` globale (`user_id IS NULL`) de type `corps_entier` — 17 existent au 21/12/2026, toutes avec image |
 | `items` | jsonb | liste ordonnée des pièces (voir ci-dessous) |
 | `created_at`, `published_at` | timestamptz | suivi |
 
@@ -216,10 +216,35 @@ Chaque étape se livre et se vérifie seule.
   existante (`EcrinColor`, `EcrinFont`, `EcrinSpacing`).
 - La durée de vie du cache local.
 
+## Mannequins et pièces inventés (décision du 21/12)
+
+Réponse de l'utilisateur à la question des marques : **Claude peut inventer des
+mannequins et imaginer des pièces de catalogue.** Conséquences :
+
+- Un look peut mêler trois sortes de pièces : pièce réelle du catalogue
+  (`catalog_id` renseigné, essayable), pièce réelle d'artisan (étape 2, fidèle
+  à sa photo, `maker` renseigné), **pièce imaginée** (`catalog_id` nul, `maker`
+  nul, décrite en texte dans la fiche de lot).
+- Une pièce imaginée ne porte **jamais** le nom d'une marque ou d'un créateur
+  réel, ni un prix, et n'a pas de bouton « Essayer sur moi ». Elle est affichée
+  comme inspiration, pas comme article disponible.
+- Aucune marque du catalogue de vêtements actuel n'est nommée dans un look tant
+  que son accord n'est pas acquis : ses pièces peuvent servir de pièces
+  essayables, affichées sans nom de marque.
+- Le mannequin peut être une ligne `body_parts` existante ou un **mannequin
+  inventé**, décrit en texte dans la fiche. `model_ref` devient nullable.
+  Alternance femme / homme un jour sur deux, dans les deux cas.
+- Un look entièrement inventé (mannequin et pièces décrits en texte) se génère
+  en **un seul appel, sans image de référence** : c'est le cas le moins cher.
+  Les images de référence ne servent que pour les pièces réelles, où la
+  fidélité compte.
+- Pour que le rendez-vous ait des visages reconnaissables, la première fiche de
+  lot définit une petite distribution de mannequins inventés récurrents (choix
+  de Claude : deux femmes, deux hommes), chacun décrit une fois et repris tel
+  quel. La constance d'un visage d'une image à l'autre n'est pas garantie sans
+  image de référence : à juger sur le premier lot.
+
 ## Questions ouvertes pour l'utilisateur
 
-- Quels mannequins précis utiliser (réponse du 21/12 : **alterner femme et
-  homme**, un jour sur deux ; le choix des mannequins eux-mêmes reste à faire
-  dans la première fiche de lot).
-- Pour les marques du catalogue de vêtements actuel : a-t-on le droit de
-  montrer leurs pièces nommées dans une image générée ?
+Aucune au 21/12/2026. Réponses reçues : alterner femme et homme ; mannequins
+et pièces peuvent être inventés (section précédente).
