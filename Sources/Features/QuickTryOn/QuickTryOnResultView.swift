@@ -81,6 +81,11 @@ struct QuickTryOnResultView: View {
                         .font(EcrinFont.label)
                         .kerning(3)
                         .foregroundStyle(EcrinColor.gold)
+                        // The gradient is still light at this height: on a
+                        // bright photo the gold label vanished (build 10036).
+                        .padding(.horizontal, EcrinSpacing.md)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.black.opacity(0.6)))
 
                     // Primaire — partage
                     GoldButton(title: L10n.QuickTryOnUI.shareCta) {

@@ -37488,37 +37488,37 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ihr Foto bleibt für die nächste Anprobe auf diesem Gerät."
+            "value": "Ihr Foto wird für die nächste Anprobe auf diesem Gerät gespeichert. Es wird nur für die Anprobe gesendet und danach gelöscht."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your photo stays on this device for the next try."
+            "value": "Your photo is kept on this device for your next try. It is only sent for the try-on itself, then deleted."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tu foto se queda en este dispositivo para la próxima prueba."
+            "value": "Tu foto se guarda en este dispositivo para la próxima prueba. Solo se envía durante la prueba y luego se elimina."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Votre photo reste sur cet appareil pour le prochain essai."
+            "value": "Votre photo est gardée sur cet appareil pour le prochain essai. Elle n’est envoyée que le temps de l’essai, puis supprimée."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "La tua foto resta su questo dispositivo per la prossima prova."
+            "value": "La tua foto viene conservata su questo dispositivo per la prossima prova. Viene inviata solo per la prova, poi eliminata."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "A sua foto fica neste dispositivo para a próxima prova."
+            "value": "A sua foto é guardada neste dispositivo para a próxima prova. Só é enviada durante a prova e depois apagada."
           }
         }
       }
