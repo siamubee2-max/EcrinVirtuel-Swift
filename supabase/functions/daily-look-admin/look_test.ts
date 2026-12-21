@@ -3,6 +3,7 @@ import {
   buildPrompt,
   callCount,
   costRecord,
+  billingDecision,
   canDiscard,
   type ModelConfig,
   parsePrice,
@@ -260,4 +261,12 @@ Deno.test("parsePrice: positive finite numbers only", () => {
   for (const bad of [undefined, null, "", "  ", "0", "-1", "abc", "Infinity"]) {
     assertEquals(parsePrice(bad), null)
   }
+})
+
+Deno.test("billingDecision: each stage says what is billed and what to trace", () => {
+  assertEquals(billingDecision("not_sent"), { billed: false, traceCost: false })
+  assertEquals(billingDecision("rejected"), { billed: false, traceCost: false })
+  assertEquals(billingDecision("submit_uncertain"), { billed: null, traceCost: true })
+  assertEquals(billingDecision("accepted"), { billed: true, traceCost: true })
+  assertEquals(billingDecision("completed"), { billed: true, traceCost: false })
 })

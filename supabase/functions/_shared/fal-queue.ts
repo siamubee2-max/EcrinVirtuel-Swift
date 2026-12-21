@@ -16,6 +16,17 @@ export type FalGenerateOptions = {
   onAccepted?: () => void
 }
 
+/**
+ * The submit call failed. `rejected`: fal answered with a non-2xx status, so no job exists.
+ * `submit_uncertain`: timeout, network error or an unusable 2xx answer: a job may exist and be billed.
+ */
+export class FalSubmitError extends Error {
+  constructor(readonly stage: "rejected" | "submit_uncertain", message: string) {
+    super(message)
+    this.name = "FalSubmitError"
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -39,20 +50,29 @@ export async function falGenerate(
   }
   if (opts.imageUrls.length > 0) input.image_urls = opts.imageUrls
 
-  const submit = await step(`${FAL_QUEUE_URL}/${opts.model}`, {
-    method: "POST",
-    headers: { ...auth, "Content-Type": "application/json", "X-Fal-Store-IO": "0" },
-    body: JSON.stringify(input),
-  }, until)
+  // From the moment the submit request leaves, a failure without a definite answer may still
+  // have created (and billed) a job: those failures are "uncertain", not "rejected".
+  let submit: Response
+  try {
+    submit = await step(`${FAL_QUEUE_URL}/${opts.model}`, {
+      method: "POST",
+      headers: { ...auth, "Content-Type": "application/json", "X-Fal-Store-IO": "0" },
+      body: JSON.stringify(input),
+    }, until)
+  } catch (e) {
+    throw new FalSubmitError("submit_uncertain", `fal submit failed: ${e instanceof Error ? e.name : "unknown"}`)
+  }
   if (!submit.ok) {
     const detail = await submit.text().catch(() => "")
-    throw new Error(`fal submit HTTP ${submit.status}: ${detail.slice(0, 300)}`)
+    throw new FalSubmitError("rejected", `fal submit HTTP ${submit.status}: ${detail.slice(0, 300)}`)
   }
-  const submitted = await submit.json()
-  const statusUrl: string | undefined = submitted.status_url
-  const responseUrl: string | undefined = submitted.response_url
-  const cancelUrl: string | undefined = submitted.cancel_url
-  if (!statusUrl || !responseUrl) throw new Error("fal: no status/response URL in submit response")
+  const submitted = await submit.json().catch(() => null)
+  const statusUrl: string | undefined = submitted?.status_url
+  const responseUrl: string | undefined = submitted?.response_url
+  const cancelUrl: string | undefined = submitted?.cancel_url
+  if (!statusUrl || !responseUrl) {
+    throw new FalSubmitError("submit_uncertain", "fal: no status/response URL in submit response")
+  }
 
   opts.onAccepted?.()
   try {

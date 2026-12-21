@@ -7,7 +7,7 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2"
-import { downloadFalImage, falGenerate } from "../_shared/fal-queue.ts"
+import { downloadFalImage, FalSubmitError, falGenerate } from "../_shared/fal-queue.ts"
 import {
   buildPrompt,
   callCount,
@@ -18,6 +18,8 @@ import {
   type ModelConfig,
   parsePrice,
   pickModel,
+  billingDecision,
+  type GenerateStage,
   type ProviderStage,
   secretsMatch,
   validateLookSpec,
@@ -62,7 +64,9 @@ const notConfigured = (name: string): Out =>
   fail(503, "not_configured", `Server configuration is missing: ${name}.`)
 
 /** Every error of `generate` says whether fal accepted the job (and so billed it). */
-const withBilled = (out: Out, billed: boolean): Out => ({ ...out, body: { ...out.body, billed } })
+/** `billed: null` = unknown: the field is omitted, the script then says "facturation inconnue". */
+const withBilled = (out: Out, billed: boolean | null): Out =>
+  billed === null ? out : { ...out, body: { ...out.body, billed } }
 
 const todayUtc = (): string => new Date().toISOString().slice(0, 10)
 const isString = (v: unknown): v is string => typeof v === "string" && v.length > 0
@@ -206,12 +210,19 @@ async function handleGenerate(db: Db, body: Record<string, unknown>): Promise<Ou
     return stored.status === 200 ? stored : withBilled(stored, true)
   } catch (e) {
     console.error(`[daily-look-admin] generation failed: ${e instanceof Error ? e.message : "unknown"}`)
-    if (state.stage === "accepted") {
-      await recordCost(db, state.stage, quote.unit_cost_usd, Date.now() - started, false, quote.model)
+    const stage: GenerateStage = state.stage !== "none"
+      ? state.stage
+      : e instanceof FalSubmitError
+      ? e.stage
+      : "not_sent"
+    const decision = billingDecision(stage)
+    // A possibly-billed job must leave a trace, whether fal accepted it or the submit was uncertain.
+    if (decision.traceCost) {
+      await recordCost(db, "accepted", quote.unit_cost_usd, Date.now() - started, false, quote.model)
     }
     return withBilled(
       fail(502, "generation_failed", "The image provider failed to produce an image."),
-      state.stage !== "none",
+      decision.billed,
     )
   }
 }

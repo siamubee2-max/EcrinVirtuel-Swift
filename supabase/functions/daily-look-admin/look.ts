@@ -305,3 +305,29 @@ export function pickModel(
   if (cfg.unitCostEdit === null) return { ok: false, missing: "DAILY_LOOK_UNIT_COST_EDIT_USD" }
   return { ok: true, kind: "edit", model: cfg.modelEdit, unitCost: cfg.unitCostEdit }
 }
+
+/** How far a generate call got. `rejected` = fal answered the submit with a non-2xx status;
+ *  `submit_uncertain` = submit timed out, hit a network error or got an unusable 2xx answer. */
+export type GenerateStage = "not_sent" | "rejected" | "submit_uncertain" | "accepted" | "completed"
+
+/**
+ * What to tell the caller and what to trace after a failed generate.
+ * `billed`: true = a job exists; false = definitely none; null = unknown (the field is omitted).
+ * `traceCost`: write a failed generation_costs row now (a possibly-billed job must leave a trace);
+ * a completed job already has its row.
+ */
+export function billingDecision(
+  stage: GenerateStage,
+): { billed: boolean | null; traceCost: boolean } {
+  switch (stage) {
+    case "not_sent":
+    case "rejected":
+      return { billed: false, traceCost: false }
+    case "submit_uncertain":
+      return { billed: null, traceCost: true }
+    case "accepted":
+      return { billed: true, traceCost: true }
+    case "completed":
+      return { billed: true, traceCost: false }
+  }
+}
