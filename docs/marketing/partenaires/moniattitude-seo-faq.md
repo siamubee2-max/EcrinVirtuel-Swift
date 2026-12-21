@@ -8,15 +8,24 @@ Ne publier aucune phrase dont l'information n'est pas vraie.
 
 ## 0. Corrections rapides (éditeur Hostinger)
 
+### Publié le 21/12/2026 (vérifié sur le site en ligne)
+
+| Où | Avant | Maintenant |
+|---|---|---|
+| Accueil → Paramètres SEO → description | 219 caractères, coupée dans Google | « Bijoux artisanaux uniques faits main à Genly (Belgique) : pierres semi-précieuses, résine UV, ateliers pour créer votre bijou et bons cadeaux. » (142 car.) |
+| Accueil → « Moni'attitude » du pied de page | 2ᵉ H1 | Paragraphe 1, blanc, gras (même aspect) — un seul H1 sur la page |
+| Bouton « Achetez ici » (carte Bons Cadeaux) | `/bon-cadeau`, **page 404** | page Contact (`/contact-bijoux-artisanaux-ateliers`) |
+| Icônes réseaux du pied de page | accueil de chaque réseau | Facebook `profile.php?id=100071337460239`, Instagram `moniattitude.bijouxcreatifs`, TikTok `@niams007` |
+| Plus → Intégrations → Code personnalisé | rien | bloc `JewelryStore` de la section 2a, adresse et réseaux compris |
+
+### Reste à faire
+
 | Où | Aujourd'hui | À mettre |
 |---|---|---|
-| Accueil → Paramètres SEO → description | 219 caractères, coupée dans Google | « Bijoux artisanaux uniques faits main à Genly (Belgique) : pierres semi-précieuses, résine UV, ateliers pour créer votre bijou et bons cadeaux. » (≈ 140 car.) |
-| Accueil → bloc « Moni'attitude » du footer | 2ᵉ H1 | passer ce texte en paragraphe ou en H2 |
-| Accueil → H1 du haut | « Moni'attitude » | « Bijoux artisanaux faits main à Genly » (le nom reste dans le logo et le titre) |
-| Lien « Bons Cadeaux » → `/bon-cadeau` | **page 404** | recréer la page ou pointer le lien vers Contact |
-| Icônes réseaux du pied de page | pointent vers `facebook.com`, `instagram.com`, `tiktok.com` (accueil des réseaux, pas les comptes) | mettre les URL des vrais comptes, ou retirer les icônes |
+| Accueil → H1 du haut | « Moni'attitude » | « Bijoux artisanaux faits main à Genly » (le nom reste dans le logo et le titre) — choix éditorial |
+| Page « Bons cadeaux » | n'existe pas ; le bouton renvoie vers Contact | page avec montants et validité, ou une phrase sur la page Contact : **[montants, validité]** |
 | Contact → Horaires | « Lun - Sam » sans heures | **[heures d'ouverture]** |
-| Contact → Adresse | « Genly, Belgique » | **[rue et numéro]**, 7040 Genly (Quévy) — si l'atelier reçoit du public |
+| Contact → Adresse | « Genly, Belgique » | 7 rue des Corvées, 7040 Genly (adresse de la page Facebook) — si l'atelier reçoit du public |
 
 ---
 
@@ -51,13 +60,16 @@ Regardez d'abord les matières : nature des pierres, type de métal, finition. U
 
 ---
 
-## 2. Données structurées (Hostinger → Paramètres du site → Intégrations → code personnalisé dans `<head>`)
+## 2. Données structurées (Hostinger → Plus → Intégrations → Code personnalisé)
 
-Deux blocs à coller tels quels, **après** avoir complété les crochets ci-dessus.
-Le bloc `WebSite` actuel peut rester : celui-ci décrit la boutique, pas le site.
+Le bloc `WebSite` d'origine reste : `JewelryStore` décrit la boutique, pas le site.
 Le texte du bloc FAQ doit rester **identique** aux réponses affichées sur la page.
 
-### 2a. La boutique
+### 2a. La boutique — **publié le 21/12/2026**
+
+C'est le contenu exact du champ Code personnalisé (sur une ligne, dans
+`<script type="application/ld+json">` … `</script>`). Adresse et réseaux viennent
+de la page Facebook de la boutique et des comptes donnés par l'équipe.
 
 ```json
 {
@@ -70,12 +82,18 @@ Le texte du bloc FAQ doit rester **identique** aux réponses affichées sur la p
   "telephone": "+32 492 77 75 64",
   "address": {
     "@type": "PostalAddress",
+    "streetAddress": "7 rue des Corvées",
     "addressLocality": "Genly",
     "postalCode": "7040",
     "addressRegion": "Hainaut",
     "addressCountry": "BE"
   },
   "areaServed": "Belgique",
+  "sameAs": [
+    "https://www.facebook.com/profile.php?id=100071337460239",
+    "https://www.instagram.com/moniattitude.bijouxcreatifs/",
+    "https://www.tiktok.com/@niams007"
+  ],
   "makesOffer": [
     {
       "@type": "Offer",
@@ -89,21 +107,17 @@ Le texte du bloc FAQ doit rester **identique** aux réponses affichées sur la p
 }
 ```
 
-À ajouter dans ce bloc quand l'info existe (sinon ne rien mettre — une valeur fausse fait plus de tort qu'une absence) :
+À ajouter au premier niveau quand les horaires sont connus (sinon ne rien mettre — une valeur fausse fait plus de tort qu'une absence) :
 
 ```json
-"streetAddress": "[rue et numéro]",
 "openingHoursSpecification": [{
   "@type": "OpeningHoursSpecification",
   "dayOfWeek": ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"],
   "opens": "[10:00]", "closes": "[18:00]"
-}],
-"sameAs": ["[https://www.instagram.com/compte]", "[https://www.facebook.com/page]", "[https://www.tiktok.com/@compte]"]
+}]
 ```
 
-(`streetAddress` va dans `address` ; les deux autres au premier niveau.)
-
-### 2b. La FAQ
+### 2b. La FAQ — **pas encore publiée** (crochets à compléter)
 
 Reprendre ici le texte final de chaque réponse (section 1), crochets remplacés.
 
