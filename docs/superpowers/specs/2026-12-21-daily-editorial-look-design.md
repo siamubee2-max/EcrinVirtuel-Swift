@@ -187,6 +187,8 @@ Chaque étape se livre et se vérifie seule.
 
 ## Questions ouvertes pour l'utilisateur
 
-- Quels mannequins utiliser, et alterner femme et homme ou non.
+- Quels mannequins précis utiliser (réponse du 21/12 : **alterner femme et
+  homme**, un jour sur deux ; le choix des mannequins eux-mêmes reste à faire
+  dans la première fiche de lot).
 - Pour les marques du catalogue de vêtements actuel : a-t-on le droit de
   montrer leurs pièces nommées dans une image générée ?
