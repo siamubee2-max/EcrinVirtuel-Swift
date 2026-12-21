@@ -38,7 +38,7 @@ def make_lot():
         "week": "2026-S53",
         "cast": {
             "f1": {"gender": "f", "description": "A woman in her thirties"},
-            "m1": {"gender": "m", "body_part_id": "bp-1", "image_url": "https://example.com/m.jpg"},
+            "m1": {"gender": "m", "body_part_id": "3f2b8c1e-5a4d-4e7b-9c1a-0d2e6f8a7b90", "image_url": "https://example.com/m.jpg"},
         },
         "looks": [
             {"look_date": "2026-12-28", "model": "f1", "title": loc("Lundi"),
@@ -81,6 +81,13 @@ class FakeClient:
 class ValidateTests(unittest.TestCase):
     def test_valid_lot_has_no_errors(self):
         self.assertEqual(lib.validate_lot(make_lot()), [])
+
+    def test_non_uuid_body_part_id_is_reported(self):
+        lot = make_lot()
+        lot["cast"]["m1"]["body_part_id"] = "bp-1"
+        errors = lib.validate_lot(lot)
+        self.assertTrue(
+            any("2026-12-29" in e and "model.body_part_id: must be a UUID" in e for e in errors), errors)
 
     def test_duplicate_date_is_reported(self):
         lot = make_lot()
@@ -128,7 +135,7 @@ class ValidateTests(unittest.TestCase):
     def test_to_specs_maps_cast_to_model(self):
         specs = lib.to_specs(make_lot())
         self.assertEqual(specs[0]["model"], {"description": "A woman in her thirties"})
-        self.assertEqual(specs[1]["model"], {"body_part_id": "bp-1", "image_url": "https://example.com/m.jpg"})
+        self.assertEqual(specs[1]["model"], {"body_part_id": "3f2b8c1e-5a4d-4e7b-9c1a-0d2e6f8a7b90", "image_url": "https://example.com/m.jpg"})
         self.assertEqual([s["look_date"] for s in specs], ["2026-12-28", "2026-12-29"])
 
 

@@ -11,9 +11,11 @@ import { downloadFalImage, falGenerate } from "../_shared/fal-queue.ts"
 import {
   buildPrompt,
   callCount,
+  costRecord,
   canDiscard,
   type Localized,
   type LookSpec,
+  type ProviderStage,
   secretsMatch,
   validateLookSpec,
 } from "./look.ts"
@@ -34,8 +36,7 @@ type LookRow = {
 const DRAFTS_BUCKET = "daily-looks-drafts"
 const PUBLISHED_BUCKET = "daily-looks"
 const SIGNED_URL_TTL_S = 3600
-const GENERATION_TIMEOUT_MS = 110_000
-const DOWNLOAD_TIMEOUT_MS = 30_000
+const GENERATE_DEADLINE_MS = 120_000
 const DEFAULT_MODEL_EDIT = "fal-ai/nano-banana-2/edit"
 const UNIQUE_VIOLATION = "23505"
 
@@ -52,6 +53,8 @@ const storageFail = (what: string, e: { message: string }): Out => {
   console.error(`[daily-look-admin] ${what}: ${e.message}`)
   return fail(500, "storage_error", `Storage error while ${what}.`)
 }
+const rollbackFailed = (state: string): Out =>
+  fail(500, "rollback_failed", `A step failed and the rollback also failed. State left: ${state}`)
 const notConfigured = (name: string): Out =>
   fail(503, "not_configured", `Server configuration is missing: ${name}.`)
 
@@ -104,17 +107,34 @@ function handleQuote(body: Record<string, unknown>): Out {
   return ok(quoteFor(parsed.spec, pricing))
 }
 
-async function recordCost(db: Db, attempts: number, cost: number, ms: number, success: boolean) {
-  const { error } = await db.from("generation_costs").insert({
+async function recordCost(
+  db: Db,
+  stage: ProviderStage,
+  unitCost: number,
+  ms: number,
+  success: boolean,
+): Promise<number | null> {
+  const row = costRecord(stage, unitCost, success)
+  const { data, error } = await db.from("generation_costs").insert({
     user_id: null,
     tier: "daily_look",
-    provider: success ? "fal" : "none",
-    attempts,
-    cost_usd: Number(cost.toFixed(5)),
+    provider: row.provider,
+    attempts: row.attempts,
+    cost_usd: Number(row.cost_usd.toFixed(5)),
     duration_ms: ms,
-    success,
-  })
-  if (error) console.error(`[daily-look-admin] cost telemetry failed: ${error.message}`)
+    success: row.success,
+  }).select("id").single()
+  if (error) {
+    console.error(`[daily-look-admin] cost telemetry failed: ${error.message}`)
+    return null
+  }
+  return data.id as number
+}
+
+async function markCostFailed(db: Db, costId: number | null): Promise<void> {
+  if (costId === null) return
+  const { error } = await db.from("generation_costs").update({ success: false }).eq("id", costId)
+  if (error) console.error(`[daily-look-admin] cost update failed: ${error.message}`)
 }
 
 async function handleGenerate(db: Db, body: Record<string, unknown>): Promise<Out> {
@@ -141,6 +161,9 @@ async function handleGenerate(db: Db, body: Record<string, unknown>): Promise<Ou
 
   const { prompt, imageUrls } = buildPrompt(spec)
   const started = Date.now()
+  // One deadline for submit, poll and download, so the whole call stays under the platform limit.
+  const deadline = started + GENERATE_DEADLINE_MS
+  const state: { stage: ProviderStage } = { stage: "none" }
   let bytes: Uint8Array
   try {
     const { imageUrl } = await falGenerate({
@@ -149,20 +172,35 @@ async function handleGenerate(db: Db, body: Record<string, unknown>): Promise<Ou
       prompt,
       imageUrls,
       aspectRatio: "9:16",
-      timeoutMs: GENERATION_TIMEOUT_MS,
+      timeoutMs: deadline - Date.now(),
+      onAccepted: () => {
+        state.stage = "accepted"
+      },
     })
-    bytes = await downloadFalImage(apiKey, imageUrl, DOWNLOAD_TIMEOUT_MS)
+    state.stage = "completed"
+    // Billing is recorded before download/upload/insert so a later timeout never loses it.
+    const costId = await recordCost(db, state.stage, pricing.unitCost, Date.now() - started, true)
+    try {
+      bytes = await downloadFalImage(apiKey, imageUrl, Math.max(1_000, deadline - Date.now()))
+    } catch (e) {
+      await markCostFailed(db, costId)
+      throw e
+    }
+    return await storeDraft(db, spec, bytes, costId)
   } catch (e) {
     console.error(`[daily-look-admin] generation failed: ${e instanceof Error ? e.message : "unknown"}`)
-    await recordCost(db, 1, 0, Date.now() - started, false)
+    if (state.stage === "accepted") await recordCost(db, state.stage, pricing.unitCost, Date.now() - started, false)
     return fail(502, "generation_failed", "The image provider failed to produce an image.")
   }
-  // One provider call was made and it produced an image: record its real cost.
-  await recordCost(db, 1, pricing.unitCost, Date.now() - started, true)
+}
 
+async function storeDraft(db: Db, spec: LookSpec, bytes: Uint8Array, costId: number | null): Promise<Out> {
   const path = `${spec.look_date}/${crypto.randomUUID()}.jpg`
   const upload = await db.storage.from(DRAFTS_BUCKET).upload(path, bytes, { contentType: "image/jpeg" })
-  if (upload.error) return storageFail("uploading the draft image", upload.error)
+  if (upload.error) {
+    await markCostFailed(db, costId)
+    return storageFail("uploading the draft image", upload.error)
+  }
 
   const items = spec.items.map(({ kind, catalog_id, name, maker }) => ({ kind, catalog_id, name, maker }))
   const modelRef = "body_part_id" in spec.model ? spec.model.body_part_id : null
@@ -175,6 +213,7 @@ async function handleGenerate(db: Db, body: Record<string, unknown>): Promise<Ou
     items,
   }).select("id").single()
   if (inserted.error) {
+    await markCostFailed(db, costId)
     await db.storage.from(DRAFTS_BUCKET).remove([path])
     return dbFail("saving the draft", inserted.error)
   }
@@ -235,22 +274,22 @@ async function publishLook(db: Db, id: string): Promise<Out> {
     return dbFail("publishing the look", claim.error)
   }
 
-  const revert = async () => {
+  // Returns a rollback_failed error when the row cannot be put back, else the original error.
+  const abort = async (original: Out): Promise<Out> => {
     const { error } = await db.from("daily_looks")
       .update({ status: "draft", image_path: draftPath, published_at: null }).eq("id", id)
-    if (error) console.error(`[daily-look-admin] revert after failed publish: ${error.message}`)
+    if (!error) return original
+    console.error(`[daily-look-admin] revert after failed publish: ${error.message}`)
+    return rollbackFailed(
+      `look ${id} is marked published with image_path ${publicPath} but the image may be missing; ` +
+        `the draft image is still at ${DRAFTS_BUCKET}/${draftPath}.`,
+    )
   }
   const download = await db.storage.from(DRAFTS_BUCKET).download(draftPath)
-  if (download.error) {
-    await revert()
-    return storageFail("reading the draft image", download.error)
-  }
+  if (download.error) return await abort(storageFail("reading the draft image", download.error))
   const upload = await db.storage.from(PUBLISHED_BUCKET)
     .upload(publicPath, download.data, { contentType: "image/jpeg", upsert: true })
-  if (upload.error) {
-    await revert()
-    return storageFail("publishing the image", upload.error)
-  }
+  if (upload.error) return await abort(storageFail("publishing the image", upload.error))
   // The draft copy is no longer needed; a leftover file is harmless, so only log.
   const cleanup = await db.storage.from(DRAFTS_BUCKET).remove([draftPath])
   if (cleanup.error) console.error(`[daily-look-admin] draft cleanup: ${cleanup.error.message}`)
@@ -274,15 +313,36 @@ async function demoteLook(db: Db, look: LookRow): Promise<{ bytes: Blob; draftPa
   return { bytes: download.data, draftPath }
 }
 
-async function restorePublished(db: Db, look: LookRow, bytes: Blob, draftPath: string): Promise<void> {
+/** Puts a demoted look back. Returns null on success, else a rollback_failed error. The draft copy is
+ *  deleted only after both the image and the row are restored. */
+async function restorePublished(
+  db: Db,
+  look: LookRow,
+  bytes: Blob,
+  draftPath: string,
+): Promise<Out | null> {
   const upload = await db.storage.from(PUBLISHED_BUCKET)
     .upload(look.image_path, bytes, { contentType: "image/jpeg", upsert: true })
-  if (upload.error) console.error(`[daily-look-admin] restore image: ${upload.error.message}`)
+  if (upload.error) {
+    console.error(`[daily-look-admin] restore image: ${upload.error.message}`)
+    return rollbackFailed(
+      `look ${look.id} is a draft; its image is kept at ${DRAFTS_BUCKET}/${draftPath} ` +
+        `and was not restored to ${PUBLISHED_BUCKET}/${look.image_path}.`,
+    )
+  }
   const update = await db.from("daily_looks")
     .update({ status: "published", image_path: look.image_path, published_at: look.published_at })
     .eq("id", look.id)
-  if (update.error) console.error(`[daily-look-admin] restore row: ${update.error.message}`)
-  await db.storage.from(DRAFTS_BUCKET).remove([draftPath])
+  if (update.error) {
+    console.error(`[daily-look-admin] restore row: ${update.error.message}`)
+    return rollbackFailed(
+      `look ${look.id} is still a draft pointing at ${DRAFTS_BUCKET}/${draftPath}; ` +
+        `its image was restored to ${PUBLISHED_BUCKET}/${look.image_path}.`,
+    )
+  }
+  const cleanup = await db.storage.from(DRAFTS_BUCKET).remove([draftPath])
+  if (cleanup.error) console.error(`[daily-look-admin] draft cleanup: ${cleanup.error.message}`)
+  return null
 }
 
 async function handleDiscard(db: Db, body: Record<string, unknown>): Promise<Out> {
@@ -310,18 +370,26 @@ async function handleDiscard(db: Db, body: Record<string, unknown>): Promise<Out
     if ("status" in demoted) return demoted
     const published = await publishLook(db, replacement.id)
     if (published.status !== 200) {
-      await restorePublished(db, look, demoted.bytes, demoted.draftPath)
-      return published
+      const restoreError = await restorePublished(db, look, demoted.bytes, demoted.draftPath)
+      return restoreError ?? published
     }
     // The old look stays as a draft, so a swap never loses an image.
     return ok({ ok: true })
   }
 
   const bucket = look.status === "published" ? PUBLISHED_BUCKET : DRAFTS_BUCKET
-  const removed = await db.storage.from(bucket).remove([look.image_path])
-  if (removed.error) return storageFail("deleting the image", removed.error)
+  // Row first: an orphan image is harmless, a row without an image is not.
   const deleted = await db.from("daily_looks").delete().eq("id", look.id)
   if (deleted.error) return dbFail("deleting the look", deleted.error)
+  const removed = await db.storage.from(bucket).remove([look.image_path])
+  if (removed.error) {
+    console.error(`[daily-look-admin] image delete: ${removed.error.message}`)
+    return fail(
+      500,
+      "image_delete_failed",
+      `The look was deleted but its image could not be removed (${bucket}/${look.image_path}); the orphan file is harmless.`,
+    )
+  }
   return ok({ ok: true })
 }
 

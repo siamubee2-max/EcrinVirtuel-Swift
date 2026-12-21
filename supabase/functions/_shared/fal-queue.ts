@@ -12,6 +12,8 @@ export type FalGenerateOptions = {
   imageUrls: string[]
   aspectRatio: "9:16"
   timeoutMs: number
+  /** Called once fal has accepted the job: from then on the call is billed. */
+  onAccepted?: () => void
 }
 
 function sleep(ms: number): Promise<void> {
@@ -52,6 +54,7 @@ export async function falGenerate(
   const cancelUrl: string | undefined = submitted.cancel_url
   if (!statusUrl || !responseUrl) throw new Error("fal: no status/response URL in submit response")
 
+  opts.onAccepted?.()
   try {
     while (Date.now() + POLL_INTERVAL_MS < until) {
       await sleep(POLL_INTERVAL_MS)

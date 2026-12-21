@@ -2,6 +2,7 @@ import { assert, assertEquals } from "https://deno.land/std@0.224.0/assert/mod.t
 import {
   buildPrompt,
   callCount,
+  costRecord,
   canDiscard,
   type Localized,
   type LookItem,
@@ -102,7 +103,7 @@ Deno.test("impossible date 2026-02-30 is rejected", () => {
 Deno.test("buildPrompt orders model then real items", () => {
   const spec: LookSpec = {
     ...imaginedSpec(),
-    model: { body_part_id: "bp1", image_url: "https://x.test/model.jpg" },
+    model: { body_part_id: "3f2b8c1e-5a4d-4e7b-9c1a-0d2e6f8a7b90", image_url: "https://x.test/model.jpg" },
     items: [
       realItem("ringa", "https://x.test/a.jpg"),
       imaginedItem("coat"),
@@ -196,4 +197,22 @@ Deno.test("secretsMatch: equal → true ; different length / null / empty expect
   assertEquals(secretsMatch(null, "s3cret-value"), false)
   assertEquals(secretsMatch("", ""), false)
   assertEquals(secretsMatch("anything", ""), false)
+})
+
+Deno.test("validateLookSpec rejects a non-UUID model.body_part_id before any spend", () => {
+  const errors = errorsOf({
+    ...imaginedSpec(),
+    model: { body_part_id: "bp1", image_url: "https://x.test/m.jpg" },
+  })
+  assert(errors.includes("model.body_part_id: must be a UUID"))
+})
+
+Deno.test("costRecord: an accepted job is billed even when a later step fails", () => {
+  assertEquals(costRecord("accepted", 0.08, false), {
+    attempts: 1, cost_usd: 0.08, provider: "fal", success: false,
+  })
+  assertEquals(costRecord("completed", 0.08, true).success, true)
+  assertEquals(costRecord("none", 0.08, false), {
+    attempts: 0, cost_usd: 0, provider: "none", success: false,
+  })
 })

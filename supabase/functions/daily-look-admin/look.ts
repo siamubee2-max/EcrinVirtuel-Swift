@@ -23,6 +23,7 @@ export type LookSpec = {
 const MAX_ITEMS = 8
 const DISCARD_WINDOW_DAYS = 7
 const DAY_MS = 86_400_000
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
 
 export function isImagined(item: LookItem): boolean {
@@ -112,7 +113,11 @@ function checkModel(raw: unknown, errors: string[]): void {
     return
   }
   if ("body_part_id" in raw || "image_url" in raw) {
-    if (!isNonEmptyString(raw.body_part_id)) errors.push("model.body_part_id: missing or empty")
+    if (!isNonEmptyString(raw.body_part_id)) {
+      errors.push("model.body_part_id: missing or empty")
+    } else if (!UUID_RE.test(raw.body_part_id)) {
+      errors.push("model.body_part_id: must be a UUID")
+    }
     if (!isNonEmptyString(raw.image_url) || !raw.image_url.startsWith("https://")) {
       errors.push("model.image_url: an https:// URL is required")
     }
@@ -233,4 +238,25 @@ export function secretsMatch(given: string | null, expected: string): boolean {
   let diff = a.length ^ b.length
   for (let i = 0; i < len; i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0)
   return given !== null && diff === 0
+}
+
+/** What the provider did: nothing billable, job accepted (billed), or job completed (billed). */
+export type ProviderStage = "none" | "accepted" | "completed"
+
+/**
+ * Cost row for generation_costs. A job fal accepted is billed even if a later step
+ * (poll, download, upload, insert) fails, so the real unit cost is recorded then.
+ */
+export function costRecord(
+  stage: ProviderStage,
+  unitCostUsd: number,
+  success: boolean,
+): { attempts: number; cost_usd: number; provider: string; success: boolean } {
+  const billed = stage !== "none"
+  return {
+    attempts: billed ? 1 : 0,
+    cost_usd: billed ? unitCostUsd : 0,
+    provider: billed ? "fal" : "none",
+    success: success && billed,
+  }
 }

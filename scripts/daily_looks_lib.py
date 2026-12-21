@@ -18,6 +18,7 @@ from pathlib import Path
 
 LANGS = ("fr", "en", "de", "es", "it", "pt")
 KINDS = ("clothing", "jewelry", "accessory")
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 MAX_ITEMS = 8
 DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 GENERATE_TIMEOUT_S = 240
@@ -152,8 +153,11 @@ def _check_model(raw, errors):
         errors.append("model: must be an object")
         return
     if "body_part_id" in raw or "image_url" in raw:
-        if not _is_str(raw.get("body_part_id")):
+        body_part = raw.get("body_part_id")
+        if not _is_str(body_part):
             errors.append("model.body_part_id: missing or empty")
+        elif not _UUID_RE.match(body_part):
+            errors.append("model.body_part_id: must be a UUID")
         image = raw.get("image_url")
         if not _is_str(image) or not image.startswith("https://"):
             errors.append("model.image_url: an https:// URL is required")
