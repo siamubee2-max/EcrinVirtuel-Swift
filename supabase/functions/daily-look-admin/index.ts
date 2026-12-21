@@ -186,11 +186,11 @@ async function handleGenerate(db: Db, body: Record<string, unknown>): Promise<Ou
 
 async function handleListDrafts(db: Db): Promise<Out> {
   const { data, error } = await db.from("daily_looks")
-    .select("id, look_date, title, items, image_path, created_at")
+    .select("id, look_date, title, items, image_path")
     .eq("status", "draft")
     .order("created_at", { ascending: false })
   if (error) return dbFail("listing drafts", error)
-  const rows = data as (LookRow & { items: unknown; created_at: string })[]
+  const rows = data as (LookRow & { items: unknown })[]
   if (rows.length === 0) return ok({ drafts: [] })
 
   const signed = await db.storage.from(DRAFTS_BUCKET)
@@ -201,7 +201,6 @@ async function handleListDrafts(db: Db): Promise<Out> {
     look_date: r.look_date,
     title: r.title,
     items: r.items,
-    created_at: r.created_at,
     draft_url: signed.data[i]?.signedUrl ?? null,
   }))
   return ok({ drafts })
@@ -226,9 +225,8 @@ async function publishLook(db: Db, id: string): Promise<Out> {
 
   const draftPath = look.image_path
   const publicPath = `${look.look_date}.jpg`
-  const publishedAt = new Date().toISOString()
   const claim = await db.from("daily_looks")
-    .update({ status: "published", image_path: publicPath, published_at: publishedAt })
+    .update({ status: "published", image_path: publicPath, published_at: new Date().toISOString() })
     .eq("id", id).eq("status", "draft")
   if (claim.error) {
     if (claim.error.code === UNIQUE_VIOLATION) {
@@ -256,7 +254,7 @@ async function publishLook(db: Db, id: string): Promise<Out> {
   // The draft copy is no longer needed; a leftover file is harmless, so only log.
   const cleanup = await db.storage.from(DRAFTS_BUCKET).remove([draftPath])
   if (cleanup.error) console.error(`[daily-look-admin] draft cleanup: ${cleanup.error.message}`)
-  return ok({ id, look_date: look.look_date, image_path: publicPath, published_at: publishedAt })
+  return ok({ id, look_date: look.look_date, status: "published" })
 }
 
 /** Published -> draft: moves the image back to the private bucket. Returns the bytes for rollback. */
@@ -316,7 +314,7 @@ async function handleDiscard(db: Db, body: Record<string, unknown>): Promise<Out
       return published
     }
     // The old look stays as a draft, so a swap never loses an image.
-    return ok({ swapped: true, published_id: replacement.id, demoted_id: look.id })
+    return ok({ ok: true })
   }
 
   const bucket = look.status === "published" ? PUBLISHED_BUCKET : DRAFTS_BUCKET
@@ -324,7 +322,7 @@ async function handleDiscard(db: Db, body: Record<string, unknown>): Promise<Out
   if (removed.error) return storageFail("deleting the image", removed.error)
   const deleted = await db.from("daily_looks").delete().eq("id", look.id)
   if (deleted.error) return dbFail("deleting the look", deleted.error)
-  return ok({ deleted: true, id: look.id })
+  return ok({ ok: true })
 }
 
 // ------------------------------------------------------------------------ server
