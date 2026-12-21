@@ -22,6 +22,10 @@ export type LookSpec = {
 
 const MAX_ITEMS = 8
 const DISCARD_WINDOW_DAYS = 7
+// Device timezones span UTC-12..UTC+14, so the date a phone shows as "today" can be one
+// day behind or ahead of the server's UTC date. The window is widened by a day on each
+// side so a look that is live on some device is never discarded without the same-title rule.
+const TIMEZONE_MARGIN_DAYS = 1
 const DAY_MS = 86_400_000
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
@@ -218,12 +222,14 @@ export function canDiscard(
   const day = parseDate(look.look_date)
   const now = parseDate(today)
   if (day === null || now === null) return { ok: false, reason: "invalid date" }
-  const inWindow = day >= now && day <= now + DISCARD_WINDOW_DAYS * DAY_MS
+  const inWindow = day >= now - TIMEZONE_MARGIN_DAYS * DAY_MS &&
+    day <= now + (DISCARD_WINDOW_DAYS + TIMEZONE_MARGIN_DAYS) * DAY_MS
   if (!inWindow) return { ok: true }
   if (replacement && sameTitle(replacement.title, currentTitle)) return { ok: true }
   return {
     ok: false,
-    reason: `a published look dated ${look.look_date} is live within the next ${DISCARD_WINDOW_DAYS} days; ` +
+    reason: `a published look dated ${look.look_date} is live (or about to be, in some timezone) within ` +
+      `${DISCARD_WINDOW_DAYS} days of today; ` +
       "only a replacement keeping the same title is allowed",
   }
 }
@@ -246,17 +252,56 @@ export type ProviderStage = "none" | "accepted" | "completed"
 /**
  * Cost row for generation_costs. A job fal accepted is billed even if a later step
  * (poll, download, upload, insert) fails, so the real unit cost is recorded then.
+ * `provider` is the model name actually used, as tryon-generate records its provider.
  */
 export function costRecord(
   stage: ProviderStage,
   unitCostUsd: number,
   success: boolean,
+  model: string,
 ): { attempts: number; cost_usd: number; provider: string; success: boolean } {
   const billed = stage !== "none"
   return {
     attempts: billed ? 1 : 0,
     cost_usd: billed ? unitCostUsd : 0,
-    provider: billed ? "fal" : "none",
+    provider: billed ? model : "none",
     success: success && billed,
   }
+}
+
+
+/** Model and unit price read from the secrets; null means "not configured". */
+export type ModelConfig = {
+  modelText: string | null
+  unitCostText: number | null
+  modelEdit: string | null
+  unitCostEdit: number | null
+}
+
+/** A positive finite price from a secret string, else null. */
+export function parsePrice(raw: string | null | undefined): number | null {
+  if (raw === null || raw === undefined || raw.trim() === "") return null
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+/**
+ * Picks the model for a look and the price of THAT model: the text model when the look has no
+ * reference image, the edit model otherwise. When what is needed is not configured, `missing`
+ * names the secret, so the caller can refuse before any provider call.
+ */
+export function pickModel(
+  imageCount: number,
+  cfg: ModelConfig,
+):
+  | { ok: true; kind: "text" | "edit"; model: string; unitCost: number }
+  | { ok: false; missing: string } {
+  if (imageCount === 0) {
+    if (!cfg.modelText) return { ok: false, missing: "DAILY_LOOK_MODEL_TEXT" }
+    if (cfg.unitCostText === null) return { ok: false, missing: "DAILY_LOOK_UNIT_COST_USD" }
+    return { ok: true, kind: "text", model: cfg.modelText, unitCost: cfg.unitCostText }
+  }
+  if (!cfg.modelEdit) return { ok: false, missing: "DAILY_LOOK_MODEL_EDIT" }
+  if (cfg.unitCostEdit === null) return { ok: false, missing: "DAILY_LOOK_UNIT_COST_EDIT_USD" }
+  return { ok: true, kind: "edit", model: cfg.modelEdit, unitCost: cfg.unitCostEdit }
 }

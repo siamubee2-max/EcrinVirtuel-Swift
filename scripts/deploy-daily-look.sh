@@ -38,6 +38,8 @@ if [[ "$BODY_MISSING" != "$BODY_WRONG" || "$BODY_MISSING" != *"HTTP 401" ]]; the
 fi
 
 echo ""
-echo "Optional secrets (Dashboard → Edge Functions → Secrets):"
-echo "  DAILY_LOOK_MODEL_TEXT, DAILY_LOOK_UNIT_COST_USD, DAILY_LOOK_MODEL_EDIT"
+echo "Model secrets (Dashboard → Edge Functions → Secrets). A look is refused with 503 not_configured,"
+echo "before any provider call, when the model or price it needs is missing:"
+echo "  looks without reference image: DAILY_LOOK_MODEL_TEXT, DAILY_LOOK_UNIT_COST_USD"
+echo "  looks with reference images:   DAILY_LOOK_MODEL_EDIT, DAILY_LOOK_UNIT_COST_EDIT_USD"
 echo "Done."

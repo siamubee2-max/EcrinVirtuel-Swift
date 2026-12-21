@@ -15,6 +15,9 @@ import {
   canDiscard,
   type Localized,
   type LookSpec,
+  type ModelConfig,
+  parsePrice,
+  pickModel,
   type ProviderStage,
   secretsMatch,
   validateLookSpec,
@@ -37,7 +40,7 @@ const DRAFTS_BUCKET = "daily-looks-drafts"
 const PUBLISHED_BUCKET = "daily-looks"
 const SIGNED_URL_TTL_S = 3600
 const GENERATE_DEADLINE_MS = 120_000
-const DEFAULT_MODEL_EDIT = "fal-ai/nano-banana-2/edit"
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const UNIQUE_VIOLATION = "23505"
 
 const ok = (body: Record<string, unknown>): Out => ({ status: 200, body })
@@ -58,22 +61,22 @@ const rollbackFailed = (state: string): Out =>
 const notConfigured = (name: string): Out =>
   fail(503, "not_configured", `Server configuration is missing: ${name}.`)
 
+/** Every error of `generate` says whether fal accepted the job (and so billed it). */
+const withBilled = (out: Out, billed: boolean): Out => ({ ...out, body: { ...out.body, billed } })
+
 const todayUtc = (): string => new Date().toISOString().slice(0, 10)
 const isString = (v: unknown): v is string => typeof v === "string" && v.length > 0
 
 // ---------------------------------------------------------------- configuration
 
-type Pricing = { modelText: string; modelEdit: string; unitCost: number }
-
-function readPricing(): Pricing | Out {
-  const modelText = Deno.env.get("DAILY_LOOK_MODEL_TEXT")
-  if (!modelText) return notConfigured("DAILY_LOOK_MODEL_TEXT")
-  const unitCost = Number(Deno.env.get("DAILY_LOOK_UNIT_COST_USD"))
-  if (!Number.isFinite(unitCost) || unitCost <= 0) return notConfigured("DAILY_LOOK_UNIT_COST_USD")
-  return { modelText, modelEdit: Deno.env.get("DAILY_LOOK_MODEL_EDIT") || DEFAULT_MODEL_EDIT, unitCost }
+function readConfig(): ModelConfig {
+  return {
+    modelText: Deno.env.get("DAILY_LOOK_MODEL_TEXT") || null,
+    unitCostText: parsePrice(Deno.env.get("DAILY_LOOK_UNIT_COST_USD")),
+    modelEdit: Deno.env.get("DAILY_LOOK_MODEL_EDIT") || null,
+    unitCostEdit: parsePrice(Deno.env.get("DAILY_LOOK_UNIT_COST_EDIT_USD")),
+  }
 }
-
-const isOut = (v: Pricing | Out): v is Out => "status" in v
 
 function parseSpec(raw: unknown): { spec: LookSpec } | Out {
   const result = validateLookSpec(raw)
@@ -83,28 +86,39 @@ function parseSpec(raw: unknown): { spec: LookSpec } | Out {
   return { spec: result.spec }
 }
 
-function quoteFor(spec: LookSpec, pricing: Pricing) {
+type Quote = {
+  calls: { min: number; max: number }
+  unit_cost_usd: number
+  estimate_usd: { min: number; max: number }
+  model: string
+}
+
+/** The quote uses the model the look needs and the price of that model. */
+function quoteFor(spec: LookSpec, cfg: ModelConfig): Quote | Out {
   const calls = callCount(spec)
   const { imageUrls } = buildPrompt(spec)
+  const pick = pickModel(imageUrls.length, cfg)
+  if (!pick.ok) return notConfigured(pick.missing)
   return {
     calls,
-    unit_cost_usd: pricing.unitCost,
+    unit_cost_usd: pick.unitCost,
     estimate_usd: {
-      min: Number((calls.min * pricing.unitCost).toFixed(5)),
-      max: Number((calls.max * pricing.unitCost).toFixed(5)),
+      min: Number((calls.min * pick.unitCost).toFixed(5)),
+      max: Number((calls.max * pick.unitCost).toFixed(5)),
     },
-    model: imageUrls.length === 0 ? pricing.modelText : pricing.modelEdit,
+    model: pick.model,
   }
 }
+
+const isOut = (v: Quote | Out): v is Out => "status" in v
 
 // ---------------------------------------------------------------------- actions
 
 function handleQuote(body: Record<string, unknown>): Out {
-  const pricing = readPricing()
-  if (isOut(pricing)) return pricing
   const parsed = parseSpec(body.spec)
   if ("status" in parsed) return parsed
-  return ok(quoteFor(parsed.spec, pricing))
+  const quote = quoteFor(parsed.spec, readConfig())
+  return isOut(quote) ? quote : ok(quote)
 }
 
 async function recordCost(
@@ -113,8 +127,9 @@ async function recordCost(
   unitCost: number,
   ms: number,
   success: boolean,
+  model: string,
 ): Promise<number | null> {
-  const row = costRecord(stage, unitCost, success)
+  const row = costRecord(stage, unitCost, success, model)
   const { data, error } = await db.from("generation_costs").insert({
     user_id: null,
     tier: "daily_look",
@@ -138,25 +153,25 @@ async function markCostFailed(db: Db, costId: number | null): Promise<void> {
 }
 
 async function handleGenerate(db: Db, body: Record<string, unknown>): Promise<Out> {
-  const pricing = readPricing()
-  if (isOut(pricing)) return pricing
   const apiKey = Deno.env.get("FAL_API_KEY")
-  if (!apiKey) return notConfigured("FAL_API_KEY")
+  if (!apiKey) return withBilled(notConfigured("FAL_API_KEY"), false)
   const parsed = parseSpec(body.spec)
-  if ("status" in parsed) return parsed
+  if ("status" in parsed) return withBilled(parsed, false)
   const { spec } = parsed
 
-  const quote = quoteFor(spec, pricing)
+  // Refuses before any provider call when the model or price this look needs is not configured.
+  const quote = quoteFor(spec, readConfig())
+  if (isOut(quote)) return withBilled(quote, false)
   const confirmed = body.confirmed_cost_usd
   if (typeof confirmed !== "number" || !Number.isFinite(confirmed) || confirmed < quote.estimate_usd.max) {
-    return {
+    return withBilled({
       status: 409,
       body: {
         error: `Confirmed cost must be at least the quoted maximum (${quote.estimate_usd.max} USD).`,
         code: "cost_not_confirmed",
         estimate_usd: quote.estimate_usd,
       },
-    }
+    }, false)
   }
 
   const { prompt, imageUrls } = buildPrompt(spec)
@@ -179,18 +194,25 @@ async function handleGenerate(db: Db, body: Record<string, unknown>): Promise<Ou
     })
     state.stage = "completed"
     // Billing is recorded before download/upload/insert so a later timeout never loses it.
-    const costId = await recordCost(db, state.stage, pricing.unitCost, Date.now() - started, true)
+    const costId = await recordCost(db, state.stage, quote.unit_cost_usd, Date.now() - started, true, quote.model)
     try {
       bytes = await downloadFalImage(apiKey, imageUrl, Math.max(1_000, deadline - Date.now()))
     } catch (e) {
       await markCostFailed(db, costId)
       throw e
     }
-    return await storeDraft(db, spec, bytes, costId)
+    // The job is billed from here on: a storage or database failure is still a billed failure.
+    const stored = await storeDraft(db, spec, bytes, costId)
+    return stored.status === 200 ? stored : withBilled(stored, true)
   } catch (e) {
     console.error(`[daily-look-admin] generation failed: ${e instanceof Error ? e.message : "unknown"}`)
-    if (state.stage === "accepted") await recordCost(db, state.stage, pricing.unitCost, Date.now() - started, false)
-    return fail(502, "generation_failed", "The image provider failed to produce an image.")
+    if (state.stage === "accepted") {
+      await recordCost(db, state.stage, quote.unit_cost_usd, Date.now() - started, false, quote.model)
+    }
+    return withBilled(
+      fail(502, "generation_failed", "The image provider failed to produce an image."),
+      state.stage !== "none",
+    )
   }
 }
 
@@ -219,7 +241,12 @@ async function storeDraft(db: Db, spec: LookSpec, bytes: Uint8Array, costId: num
   }
 
   const signed = await db.storage.from(DRAFTS_BUCKET).createSignedUrl(path, SIGNED_URL_TTL_S)
-  if (signed.error) return storageFail("signing the draft URL", signed.error)
+  // The draft is saved and the cost recorded: a signing failure must not look like a failed
+  // (and so re-runnable, re-billed) generation. Answer 200 without a URL; `review` re-signs it.
+  if (signed.error) {
+    console.error(`[daily-look-admin] signing the draft URL: ${signed.error.message}`)
+    return ok({ id: inserted.data.id, look_date: spec.look_date, draft_url: null })
+  }
   return ok({ id: inserted.data.id, look_date: spec.look_date, draft_url: signed.data.signedUrl })
 }
 
@@ -245,6 +272,23 @@ async function handleListDrafts(db: Db): Promise<Out> {
   return ok({ drafts })
 }
 
+/** Drafts and published rows, optionally for one date. No signed URLs: the script only needs ids. */
+async function handleListLooks(db: Db, body: Record<string, unknown>): Promise<Out> {
+  const date = body.look_date
+  if (date !== undefined && date !== null && (typeof date !== "string" || !DATE_RE.test(date))) {
+    return fail(400, "invalid_request", "look_date must be formatted YYYY-MM-DD.")
+  }
+  let query = db.from("daily_looks")
+    .select("id, look_date, status, title, created_at, published_at")
+    .in("status", ["draft", "published"])
+  if (typeof date === "string") query = query.eq("look_date", date)
+  const { data, error } = await query
+    .order("look_date", { ascending: true })
+    .order("created_at", { ascending: false })
+  if (error) return dbFail("listing looks", error)
+  return ok({ looks: data })
+}
+
 async function fetchLook(db: Db, id: string): Promise<LookRow | Out> {
   const { data, error } = await db.from("daily_looks")
     .select("id, look_date, status, title, image_path, published_at")
@@ -263,7 +307,8 @@ async function publishLook(db: Db, id: string): Promise<Out> {
   if (look.status !== "draft") return fail(409, "not_a_draft", "Only a draft can be published.")
 
   const draftPath = look.image_path
-  const publicPath = `${look.look_date}.jpg`
+  // A fresh key per publication, so a swapped image is never served from a CDN cache of an old one.
+  const publicPath = `${look.look_date}/${crypto.randomUUID()}.jpg`
   const claim = await db.from("daily_looks")
     .update({ status: "published", image_path: publicPath, published_at: new Date().toISOString() })
     .eq("id", id).eq("status", "draft")
@@ -373,7 +418,10 @@ async function handleDiscard(db: Db, body: Record<string, unknown>): Promise<Out
       const restoreError = await restorePublished(db, look, demoted.bytes, demoted.draftPath)
       return restoreError ?? published
     }
-    // The old look stays as a draft, so a swap never loses an image.
+    // The old look stays as a draft (its image copy is in the drafts bucket), so a swap never
+    // loses an image; its public copy is removed so the replaced image is no longer served.
+    const stale = await db.storage.from(PUBLISHED_BUCKET).remove([look.image_path])
+    if (stale.error) console.error(`[daily-look-admin] stale public image: ${stale.error.message}`)
     return ok({ ok: true })
   }
 
@@ -416,8 +464,10 @@ async function route(req: Request): Promise<Out> {
 
   const url = Deno.env.get("SUPABASE_URL")
   const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")
-  if (!url) return notConfigured("SUPABASE_URL")
-  if (!key) return notConfigured("SUPABASE_SERVICE_ROLE_KEY")
+  // A generate refused here has not reached the provider: nothing is billed.
+  const early = (out: Out): Out => body.action === "generate" ? withBilled(out, false) : out
+  if (!url) return early(notConfigured("SUPABASE_URL"))
+  if (!key) return early(notConfigured("SUPABASE_SERVICE_ROLE_KEY"))
   const db = createClient(url, key, { auth: { persistSession: false } })
 
   switch (body.action) {
@@ -425,6 +475,8 @@ async function route(req: Request): Promise<Out> {
       return await handleGenerate(db, body)
     case "list_drafts":
       return await handleListDrafts(db)
+    case "list_looks":
+      return await handleListLooks(db, body)
     case "publish":
       return isString(body.id) ? await publishLook(db, body.id) : fail(400, "invalid_request", "id is required.")
     case "discard":

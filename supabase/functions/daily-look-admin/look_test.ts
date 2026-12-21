@@ -4,6 +4,9 @@ import {
   callCount,
   costRecord,
   canDiscard,
+  type ModelConfig,
+  parsePrice,
+  pickModel,
   type Localized,
   type LookItem,
   type LookSpec,
@@ -161,12 +164,15 @@ Deno.test("canDiscard published today → refused", () => {
   assertEquals(r.ok, false)
 })
 
-Deno.test("canDiscard published J+7 → refused ; J+8 → ok ; yesterday → ok", () => {
+Deno.test("canDiscard window is today-1 .. today+8 (device timezones): edges refused, outside ok", () => {
   const today = "2026-12-21"
   const t = loc("T")
-  assertEquals(canDiscard({ status: "published", look_date: "2026-12-28" }, today, null, t).ok, false)
-  assertEquals(canDiscard({ status: "published", look_date: "2026-12-29" }, today, null, t).ok, true)
-  assertEquals(canDiscard({ status: "published", look_date: "2026-12-20" }, today, null, t).ok, true)
+  const at = (d: string) => canDiscard({ status: "published", look_date: d }, today, null, t).ok
+  assertEquals(at("2026-12-20"), false) // yesterday: still "today" on a device west of UTC
+  assertEquals(at("2026-12-28"), false) // J+7
+  assertEquals(at("2026-12-29"), false) // J+8: J+7 on a device east of UTC
+  assertEquals(at("2026-12-30"), true) // J+9
+  assertEquals(at("2026-12-19"), true) // two days ago
 })
 
 Deno.test("canDiscard published today with same-title replacement → ok", () => {
@@ -208,11 +214,50 @@ Deno.test("validateLookSpec rejects a non-UUID model.body_part_id before any spe
 })
 
 Deno.test("costRecord: an accepted job is billed even when a later step fails", () => {
-  assertEquals(costRecord("accepted", 0.08, false), {
-    attempts: 1, cost_usd: 0.08, provider: "fal", success: false,
+  assertEquals(costRecord("accepted", 0.08, false, "fal-ai/m/edit"), {
+    attempts: 1, cost_usd: 0.08, provider: "fal-ai/m/edit", success: false,
   })
-  assertEquals(costRecord("completed", 0.08, true).success, true)
-  assertEquals(costRecord("none", 0.08, false), {
+  assertEquals(costRecord("completed", 0.08, true, "fal-ai/m/edit").success, true)
+  assertEquals(costRecord("none", 0.08, false, "fal-ai/m/edit"), {
     attempts: 0, cost_usd: 0, provider: "none", success: false,
   })
+})
+
+const fullConfig: ModelConfig = {
+  modelText: "fal-ai/text",
+  unitCostText: 0.04,
+  modelEdit: "fal-ai/edit",
+  unitCostEdit: 0.08,
+}
+
+Deno.test("pickModel: text model and text price without reference image", () => {
+  assertEquals(pickModel(0, fullConfig), { ok: true, kind: "text", model: "fal-ai/text", unitCost: 0.04 })
+})
+
+Deno.test("pickModel: edit model and edit price with reference images", () => {
+  assertEquals(pickModel(2, fullConfig), { ok: true, kind: "edit", model: "fal-ai/edit", unitCost: 0.08 })
+})
+
+Deno.test("pickModel: a missing edit price or model names the secret; text-only is unaffected", () => {
+  assertEquals(pickModel(1, { ...fullConfig, unitCostEdit: null }), {
+    ok: false, missing: "DAILY_LOOK_UNIT_COST_EDIT_USD",
+  })
+  assertEquals(pickModel(1, { ...fullConfig, modelEdit: null }), { ok: false, missing: "DAILY_LOOK_MODEL_EDIT" })
+  assertEquals(pickModel(0, { ...fullConfig, modelEdit: null, unitCostEdit: null }).ok, true)
+})
+
+Deno.test("pickModel: a missing text price or model names the secret; edit-only is unaffected", () => {
+  assertEquals(pickModel(0, { ...fullConfig, unitCostText: null }), {
+    ok: false, missing: "DAILY_LOOK_UNIT_COST_USD",
+  })
+  assertEquals(pickModel(0, { ...fullConfig, modelText: null }), { ok: false, missing: "DAILY_LOOK_MODEL_TEXT" })
+  assertEquals(pickModel(3, { ...fullConfig, modelText: null, unitCostText: null }).ok, true)
+})
+
+Deno.test("parsePrice: positive finite numbers only", () => {
+  assertEquals(parsePrice("0.08"), 0.08)
+  assertEquals(parsePrice(" 0.5 "), 0.5)
+  for (const bad of [undefined, null, "", "  ", "0", "-1", "abc", "Infinity"]) {
+    assertEquals(parsePrice(bad), null)
+  }
 })

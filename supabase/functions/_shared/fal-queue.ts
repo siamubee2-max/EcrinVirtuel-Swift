@@ -58,7 +58,12 @@ export async function falGenerate(
   try {
     while (Date.now() + POLL_INTERVAL_MS < until) {
       await sleep(POLL_INTERVAL_MS)
-      const statusRes = await step(statusUrl, { headers: auth }, until)
+      let statusRes = await step(statusUrl, { headers: auth }, until)
+      if (statusRes.status >= 500) {
+        // A transient 5xx must not abandon a job that is already billed: retry the poll once.
+        await sleep(POLL_INTERVAL_MS)
+        statusRes = await step(statusUrl, { headers: auth }, until)
+      }
       if (!statusRes.ok) throw new Error(`fal status HTTP ${statusRes.status}`)
       const status = (await statusRes.json().catch(() => ({}))).status as string | undefined
 
@@ -85,7 +90,25 @@ export async function falGenerate(
   }
 }
 
-/** Downloads a generated image; retries once with the key if the anonymous request is refused. */
+const FAL_HOST_SUFFIXES = [".fal.media", ".fal.run", ".fal.ai"]
+
+/** True only for an https URL on a fal host (fal.media, fal.run, fal.ai or a subdomain). */
+export function isFalHost(rawUrl: string): boolean {
+  let url: URL
+  try {
+    url = new URL(rawUrl)
+  } catch {
+    return false
+  }
+  if (url.protocol !== "https:") return false
+  const host = url.hostname.toLowerCase()
+  return FAL_HOST_SUFFIXES.some((suffix) => host === suffix.slice(1) || host.endsWith(suffix))
+}
+
+/**
+ * Downloads a generated image. If the anonymous request is refused, retries once with the key,
+ * but only on a fal host: any other host is fetched without the Authorization header.
+ */
 export async function downloadFalImage(
   apiKey: string,
   imageUrl: string,
@@ -93,7 +116,7 @@ export async function downloadFalImage(
 ): Promise<Uint8Array> {
   const until = Date.now() + timeoutMs
   let res = await step(imageUrl, {}, until)
-  if (res.status === 403 || res.status === 404) {
+  if ((res.status === 403 || res.status === 404) && isFalHost(imageUrl)) {
     res = await step(imageUrl, { headers: { "Authorization": `Key ${apiKey}` } }, until)
   }
   if (!res.ok) throw new Error(`fal: image download failed ${res.status}`)
