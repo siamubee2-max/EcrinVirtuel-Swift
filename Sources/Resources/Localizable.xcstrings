@@ -334,7 +334,6 @@
     "Exemple — le classement s'animera avec la communauté": {},
     "FERMER": {},
     "FORMAT": {},
-    "Faites découvrir vos créations à des milliers de passionnés de bijoux. Complétez ce formulaire — notre équipe vous répondra sous 72 h.": {},
     "Filtrez le catalogue par prix maximum par article.": {},
     "Filtré selon votre profil chromique personnel": {},
     "Félicitations !": {},
@@ -453,7 +452,6 @@
     "Rechercher une boutique…": {},
     "Record : %@ jours": {},
     "Rejoignez L'Écrin Virtuel": {},
-    "Rejoignez L'Écrin Virtuel et faites découvrir vos bijoux artisanaux à des milliers de passionné·es. Candidature gratuite, réponse sous 72 h.": {},
     "Restant": {},
     "Retrouvez-le dans votre galerie personnelle": {},
     "RÉSULTAT": {},
@@ -20343,37 +20341,37 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Präsentieren Sie Ihre Kreationen Tausenden von Schmuckliebhabern. Füllen Sie dieses Formular aus — unser Team meldet sich innerhalb von 72 Stunden bei Ihnen."
+            "value": "Ihre Kreationen lassen sich per Foto anprobieren, direkt an der Person, die sie betrachtet. Füllen Sie dieses Formular aus — unser Team meldet sich innerhalb von 72 Stunden bei Ihnen."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Introduce your creations to thousands of jewelry lovers. Fill out this form — our team will get back to you within 72 hours."
+            "value": "Your creations can be tried on in a photo, by the very person looking at them. Fill out this form — our team will get back to you within 72 hours."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Da a conocer tus creaciones a miles de apasionados de las joyas. Completa este formulario: nuestro equipo te responderá en un plazo de 72 h."
+            "value": "Tus creaciones se prueban en una foto, sobre la persona que las está mirando. Completa este formulario: nuestro equipo te responderá en un plazo de 72 h."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Faites découvrir vos créations à des milliers de passionnés de bijoux. Complétez ce formulaire — notre équipe vous répondra sous 72 h."
+            "value": "Vos créations s'essaient en photo, sur la personne qui les regarde. Complétez ce formulaire — notre équipe vous répondra sous 72 h."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fai scoprire le tue creazioni a migliaia di appassionati di gioielli. Compila questo modulo: il nostro team ti risponderà entro 72 ore."
+            "value": "Le tue creazioni si provano in foto, sulla persona che le sta guardando. Compila questo modulo: il nostro team ti risponderà entro 72 ore."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dê a conhecer as suas criações a milhares de apaixonados por joias. Preencha este formulário — a nossa equipa responder-lhe-á no prazo de 72 h."
+            "value": "As suas criações experimentam-se numa foto, na própria pessoa que as está a ver. Preencha este formulário — a nossa equipa responder-lhe-á no prazo de 72 h."
           }
         }
       }
@@ -20794,37 +20792,37 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Werden Sie Teil von L'Écrin Virtuel und präsentieren Sie Ihren handgefertigten Schmuck Tausenden von Liebhabern. Kostenlose Bewerbung, Antwort innerhalb von 72 Stunden."
+            "value": "Werden Sie Teil von L'Écrin Virtuel: Ihr handgefertigter Schmuck lässt sich vor dem Kauf per Foto anprobieren. Kostenlose Bewerbung, Antwort innerhalb von 72 Stunden."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Join L'Écrin Virtuel and introduce your handcrafted jewelry to thousands of enthusiasts. Free application, response within 72 hours."
+            "value": "Join L'Écrin Virtuel: your handcrafted jewelry can be tried on in a photo before buying. Free application, response within 72 hours."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Únete a L'Écrin Virtuel y da a conocer tus joyas artesanales a miles de apasionados. Solicitud gratuita, respuesta en 72 h."
+            "value": "Únete a L'Écrin Virtuel: tus joyas artesanales se prueban en una foto antes de comprar. Solicitud gratuita, respuesta en 72 h."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rejoignez L'Écrin Virtuel et faites découvrir vos bijoux artisanaux à des milliers de passionné·es. Candidature gratuite, réponse sous 72 h."
+            "value": "Rejoignez L'Écrin Virtuel : vos bijoux artisanaux s'essaient en photo avant l'achat. Candidature gratuite, réponse sous 72 h."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unisciti a L'Écrin Virtuel e fai scoprire i tuoi gioielli artigianali a migliaia di appassionati. Candidatura gratuita, risposta entro 72 ore."
+            "value": "Unisciti a L'Écrin Virtuel: i tuoi gioielli artigianali si provano in foto prima dell'acquisto. Candidatura gratuita, risposta entro 72 ore."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Junte-se a L'Écrin Virtuel e dê a conhecer as suas joias artesanais a milhares de apaixonados. Candidatura gratuita, resposta no prazo de 72 h."
+            "value": "Junte-se a L'Écrin Virtuel: as suas joias artesanais experimentam-se numa foto antes da compra. Candidatura gratuita, resposta no prazo de 72 h."
           }
         }
       }
