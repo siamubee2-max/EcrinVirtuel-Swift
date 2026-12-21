@@ -324,8 +324,6 @@ private struct JewelryCatalogCard: View {
     let onTryOn: () -> Void
     let onBuy: () -> Void
 
-    @State private var isPressed = false
-
     private var iconFallback: some View {
         Image(systemName: item.icon)
             .font(.system(size: 36, weight: .thin))
@@ -398,6 +396,8 @@ private struct JewelryCatalogCard: View {
                             .overlay {
                                 Capsule().strokeBorder(EcrinColor.gold.opacity(0.45), lineWidth: 1)
                             }
+                            // No fill: without this only the glyphs take taps.
+                            .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                         .frame(maxWidth: .infinity)
@@ -426,11 +426,9 @@ private struct JewelryCatalogCard: View {
                 .padding(EcrinSpacing.md)
             }
         }
-        .scaleEffect(isPressed ? 0.97 : 1)
-        .animation(EcrinAnimation.springSnap, value: isPressed)
-        .onLongPressGesture(minimumDuration: 0, maximumDistance: 50) {} onPressingChanged: { pressing in
-            isPressed = pressing
-        }
+        // No press gesture on the card itself: a zero-duration long press here
+        // swallows the taps of the Try-on and Buy buttons inside (verified on
+        // the simulator, 21/12/2026: both buttons were dead with it).
     }
 }
 
