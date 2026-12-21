@@ -91,19 +91,24 @@ Table `daily_looks` :
 | `status` | text | `draft` ou `published` |
 | `title` | jsonb | titre court par langue : `{"fr": "Trench camel et créoles dorées", "en": "…", …}` |
 | `image_path` | text | chemin dans le bucket `daily-looks` |
-| `model_ref` | text | mannequin utilisé (référence `body_parts`) |
+| `model_ref` | uuid | mannequin utilisé : `id` d'une ligne `body_parts` globale (`user_id IS NULL`) de type `corps_entier` — 17 existent au 21/12/2026, toutes avec image |
 | `items` | jsonb | liste ordonnée des pièces (voir ci-dessous) |
 | `created_at`, `published_at` | timestamptz | suivi |
 
 Une pièce dans `items` :
 `{"kind": "clothing" | "jewelry" | "accessory", "catalog_id": "<uuid ou null>", "name": {"fr": "…", …}, "maker": "<nom du créateur ou null>"}`.
 `catalog_id` pointe vers `clothing_catalog` ou `jewelry` selon `kind` ; `null` =
-pièce montrée mais non essayable (un sac hors catalogue, par exemple).
+pièce montrée mais non essayable (un sac hors catalogue, par exemple). Pour un
+bijou, comparer sur la chaîne brute de `jewelry.id` (l'app la décode en String
+et retombe sur un UUID aléatoire si elle n'en est pas un). Il n'existe pas de
+lecture par identifiant : l'app charge le catalogue entier et filtre.
 
 - RLS activée. Lecture publique (anon) des seules lignes `published`. Écriture
   réservée au rôle de service.
-- Bucket de stockage public `daily-looks` pour les images publiées ; les
-  brouillons vont dans un préfixe non listable et sont lus par URL signée.
+- Bucket de stockage public `daily-looks` pour les images publiées. Les
+  brouillons vont dans un bucket **privé** `daily-looks-drafts`, lus par URL
+  signée ; `publish` copie l'image vers le bucket public. (Un objet d'un bucket
+  public est lisible par quiconque connaît son chemin.)
 
 Table `daily_look_stats` (mesure agrégée) : `look_date`, `views`, `try_taps`,
 `notification_opens`. Une fonction RPC `log_daily_look_event(look_date, kind)`
@@ -121,10 +126,21 @@ d'appareil stocké.
   `supabase/functions/`) : protégée par un secret d'administration dédié
   (`DAILY_LOOK_ADMIN_SECRET`, stocké côté Supabase ; côté poste, dans une
   variable d'environnement locale jamais commitée). Trois actions :
-  `generate` (compose l'image à partir du mannequin et des images des pièces,
-  avec la même chaîne de fournisseurs que `tryon-generate`, et crée la ligne en
-  `draft`), `publish` (passe un brouillon en `published`), `discard`.
-  Les coûts sont inscrits dans `generation_costs` comme pour les essayages.
+  `generate` (compose l'image à partir du mannequin et des images des pièces
+  et crée la ligne en `draft`), `publish` (passe un brouillon en `published`),
+  `discard`. Les coûts sont inscrits dans `generation_costs` (`user_id` nul).
+  **`tryon-generate` ne sait pas faire ce travail tel quel** : elle accepte une
+  photo et une seule image de référence, avec une consigne réservée aux bijoux,
+  et exige un compte, des crédits et App Attest. `daily-look-admin` a donc sa
+  propre consigne et son propre appel ; la partie « appel fournisseur » de
+  `tryon-generate` est à extraire dans un module partagé plutôt qu'à recopier.
+  Deux voies possibles, à trancher au premier essai payant : un seul appel avec
+  plusieurs images de référence, ou une pièce par appel à la suite (c'est ce que
+  fait l'app pour une tenue). **Le devis d'un look va donc de 1 à N appels**, N
+  étant le nombre de pièces ; `quote` doit afficher la fourchette.
+  `discard` est refusé sur un look publié daté d'aujourd'hui ou des 7 jours à
+  venir, sauf remplacement dans le même appel par une image gardant le même
+  titre : des téléphones ont déjà programmé sa notification.
 - **Script `scripts/daily-looks.py`** : sous-commandes `quote` (lit la fiche et
   le relevé de prix, affiche le devis, ne génère rien), `generate --date` (un
   seul look), `generate --lot` (toute la fiche, refuse de partir sans
@@ -144,16 +160,28 @@ d'appareil stocké.
   pièces : nom, créateur s'il y en a un, et un bouton « Essayer sur moi » pour
   les pièces dotées d'un `catalog_id`. Un bijou ouvre l'essayage avec ce bijou
   présélectionné (`TryOnView(preselectedJewelry:)` existe) ; un vêtement ouvre
-  l'essayage de tenue existant avec cette pièce. L'essayage utilise les crédits
-  habituels.
+  l'essayage rapide avec cette pièce
+  (`QuickTryOnView(preselectedItem: .catalog(...))` existe ; `TryOnView` ne
+  traite que les bijoux). L'essayage utilise les crédits habituels.
 - **Pas de look publié pour aujourd'hui, ou réseau absent sans cache** : le bloc
   n'apparaît pas ; l'écran est celui d'aujourd'hui. Le dernier look chargé est
   gardé en cache pour l'affichage hors ligne du même jour.
-- **Notification** : quand la notification quotidienne est activée, l'app
-  programme, à chaque lancement, une notification à 8 h pour chacun des looks
-  publiés des 7 prochains jours, avec le titre du look dans la langue de
-  l'appareil. Les jours sans look gardent la notification générique actuelle.
-  Toucher la notification ouvre le look du jour.
+- **Notification** : aujourd'hui `LookNotificationService` programme une seule
+  demande répétée chaque jour à 8 h ; une demande répétée ne peut pas sauter de
+  dates. Elle est donc remplacée par des notifications datées, reprogrammées à
+  chaque lancement quand l'option est activée : pour les 7 prochains jours, le
+  titre du look publié ce jour-là dans la langue de l'appareil, ou le texte
+  générique actuel s'il n'y en a pas ; pour les jours 8 à 30, le texte
+  générique. Conséquence assumée : sans ouverture de l'app pendant 30 jours,
+  les notifications s'arrêtent (elles se répètent sans fin aujourd'hui).
+  `rescheduleIfNeeded()` n'agit aujourd'hui que si rien n'est en attente : la
+  reprogrammation à chaque lancement est une logique nouvelle.
+  Toucher la notification ouvre l'onglet Essayage sur le look du jour. L'app
+  n'a aujourd'hui aucun gestionnaire de toucher de notification
+  (`UNUserNotificationCenterDelegate` absent) : c'est à construire.
+- **Activer la notification** : l'option n'est proposée aujourd'hui que dans la
+  carte météo après activation de la localisation, et après un résultat
+  d'essayage. Le bloc du look éditorial porte son propre interrupteur.
 - **Mesure** : un événement `view` à la première apparition du bloc dans la
   journée, `try_tap` sur « Essayer sur moi », `notification_open` à l'ouverture
   par notification. Envoi au mieux, jamais bloquant, jamais relancé en boucle.
@@ -175,6 +203,9 @@ Chaque étape se livre et se vérifie seule.
 - Mesure par compteurs agrégés côté serveur plutôt qu'un outil d'analyse tiers.
 - Titres rédigés à la main dans la fiche de lot, pas générés à la volée.
 - Fuseau du « jour » : celui de l'appareil.
+- Notifications datées sur 30 jours plutôt que répétées sans fin (voir § 3).
+- Un look publié des 7 prochains jours ne se retire pas, il se remplace.
+- Brouillons dans un bucket privé séparé.
 
 ## Laissé au développement
 
