@@ -13,6 +13,7 @@ import math
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -28,11 +29,14 @@ DEFAULT_TIMEOUT_S = 60
 class AdminError(Exception):
     """An error answered by the admin function, or a transport failure."""
 
-    def __init__(self, message, code="unknown", status=0):
+    def __init__(self, message, code="unknown", status=0, billed=None):
         super().__init__(message)
         self.message = message
         self.code = code
         self.status = status
+        # True / False only when the server said so explicitly; None means "unknown"
+        # (network error, timeout, gateway page without JSON).
+        self.billed = billed
 
 
 # ---------------------------------------------------------------------------
@@ -43,6 +47,9 @@ class AdminClient:
     """POSTs `{action, ...}` to the admin function. The secret never leaves this object."""
 
     def __init__(self, url, secret):
+        problem = admin_url_problem(url)
+        if problem:
+            raise ValueError(problem)
         self._url = url
         self._secret = secret
 
@@ -57,16 +64,33 @@ class AdminClient:
             with urllib.request.urlopen(req, timeout=timeout) as res:
                 return json.loads(res.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            message, code = f"HTTP {exc.code}", "http_error"
+            message, code, billed = f"HTTP {exc.code}", "http_error", None
             try:
                 data = json.loads(exc.read().decode("utf-8"))
                 message = str(data.get("error", message))
                 code = str(data.get("code", code))
+                if isinstance(data.get("billed"), bool):
+                    billed = data["billed"]
             except (ValueError, UnicodeDecodeError, AttributeError):
                 pass
-            raise AdminError(message, code, exc.code) from None
+            raise AdminError(message, code, exc.code, billed) from None
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             raise AdminError(f"appel impossible ({exc.__class__.__name__})", "network") from None
+
+
+def admin_url_problem(url):
+    """None when the URL may carry the secret: https, or http only for a local test server."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname
+    except ValueError:
+        return "DAILY_LOOK_ADMIN_URL n'est pas une URL valide."
+    if parsed.scheme == "https" and host:
+        return None
+    if parsed.scheme == "http" and host in ("localhost", "127.0.0.1"):
+        return None
+    return ("DAILY_LOOK_ADMIN_URL doit commencer par https:// "
+            "(http:// n'est accepté que pour localhost ou 127.0.0.1). Aucune requête envoyée.")
 
 
 def read_credentials(environ=None):
@@ -291,7 +315,7 @@ def costs_match(confirmed, estimate_max):
 
 
 # ---------------------------------------------------------------------------
-# Local index {look_date: id}, needed to discard a look from its date
+# Local index {look_date: id}: a convenience log only. It never decides which id is sent.
 # ---------------------------------------------------------------------------
 
 def load_index(path):
@@ -312,11 +336,79 @@ def record_index(path, look_date, look_id):
 
 
 # ---------------------------------------------------------------------------
+# Id resolution: ids come from the server's `list_looks`, never from the local index
+# ---------------------------------------------------------------------------
+
+class ResolveError(Exception):
+    """The ids cannot be decided without the user's input; the message says what to pass."""
+
+
+def _rows(looks, date, status):
+    return [r for r in looks if r.get("look_date") == date and r.get("status") == status]
+
+
+def _describe(rows):
+    return "\n".join(f"  - {r.get('id')} (créé le {r.get('created_at')})" for r in rows)
+
+
+def resolve_publish(looks, date, explicit_id=None):
+    """Id of the draft to publish: `--id`, else the only draft of the date."""
+    if explicit_id:
+        return {"id": explicit_id}
+    drafts = _rows(looks, date, "draft")
+    if not drafts:
+        raise ResolveError(f"Aucun brouillon daté du {date}.")
+    if len(drafts) > 1:
+        raise ResolveError(f"{len(drafts)} brouillons datés du {date} : précisez --id.\n{_describe(drafts)}")
+    return {"id": drafts[0]["id"]}
+
+
+def resolve_discard(looks, date, *, replace=False, explicit_id=None, replacement_id=None):
+    """Ids for `discard`: the target (`--id`, else the published look of the date, else the only
+    draft), and with `replace` the replacement (`--replacement-id`, else the only other draft)."""
+    replace = replace or bool(replacement_id)
+    published = _rows(looks, date, "published")
+    drafts = _rows(looks, date, "draft")
+
+    if explicit_id:
+        target = explicit_id
+    elif published:
+        if len(published) > 1:
+            raise ResolveError(f"{len(published)} looks publiés datés du {date} : précisez --id.\n{_describe(published)}")
+        target = published[0]["id"]
+    elif replace:
+        raise ResolveError(f"Aucun look publié daté du {date} à remplacer.")
+    elif len(drafts) == 1:
+        target = drafts[0]["id"]
+    elif drafts:
+        raise ResolveError(f"{len(drafts)} brouillons datés du {date} : précisez --id.\n{_describe(drafts)}")
+    else:
+        raise ResolveError(f"Aucun look daté du {date}.")
+
+    if not replace:
+        return {"id": target}
+    if replacement_id:
+        return {"id": target, "replacement_id": replacement_id}
+    candidates = [d for d in drafts if d["id"] != target]
+    if not candidates:
+        raise ResolveError(f"Aucun brouillon daté du {date} pour remplacer le look publié. Rien n'a été retiré.")
+    if len(candidates) > 1:
+        raise ResolveError(f"{len(candidates)} brouillons datés du {date} : précisez --replacement-id.\n"
+                           f"{_describe(candidates)}")
+    return {"id": target, "replacement_id": candidates[0]["id"]}
+
+
+# ---------------------------------------------------------------------------
 # Commands (testable: client and output are injected)
 # ---------------------------------------------------------------------------
 
 def _usd(x):
     return f"{x:.2f} $"
+
+
+def _client(client):
+    """`client` may be a factory: credentials are then read only after the local checks pass."""
+    return client if hasattr(client, "call") else client()
 
 
 def run_quote(client, lot, emit=print):
@@ -326,6 +418,7 @@ def run_quote(client, lot, emit=print):
         for e in errors:
             emit(f"  - {e}")
         return 1
+    client = _client(client)
     specs = to_specs(lot)
     quotes = []
     for spec in specs:
@@ -365,6 +458,7 @@ def run_generate(client, lot, *, date, lot_mode, confirmed_cost, index_path, emi
             emit(f"Aucun look daté du {date} dans la fiche. Rien n'a été appelé.")
             return 1
 
+    client = _client(client)
     quotes = []
     for spec in specs:
         try:
@@ -378,22 +472,47 @@ def run_generate(client, lot, *, date, lot_mode, confirmed_cost, index_path, emi
              f"({_usd(total_max)}). Rien n'a été généré.")
         return 1
 
-    billed = []
-    for spec, q in zip(specs, quotes):
+    billed, unknown, unbilled = [], [], []
+    for n, (spec, q) in enumerate(zip(specs, quotes)):
+        date = spec["look_date"]
         try:
             res = client.call({"action": "generate", "spec": spec,
                                "confirmed_cost_usd": q["estimate_usd"]["max"]})
         except AdminError as exc:
-            emit(f"{spec['look_date']} : échec ({exc.code}) : {exc.message}")
-            emit("Arrêt au premier échec. Déjà facturé : "
-                 + (", ".join(billed) if billed else "rien")
-                 + f". Non lancés : {len(specs) - len(billed) - 1} look(s).")
+            if exc.billed is True:
+                billed.append(date)
+                state = "facturé"
+            elif exc.billed is False:
+                unbilled.append(date)
+                state = "non facturé"
+            else:
+                unknown.append(date)
+                state = f"facturation inconnue pour {date}"
+            emit(f"{date} : échec ({exc.code}) : {exc.message} ({state})")
+            _emit_summary(emit, billed, unknown, unbilled, [s["look_date"] for s in specs[n + 1:]])
             return 1
-        record_index(index_path, res["look_date"], res["id"])
-        billed.append(res["look_date"])
-        emit(f"{res['look_date']} : brouillon créé (id {res['id']})")
+        # A 200 means the draft is saved and billed. A malformed body must not lose the summary.
+        res = res if isinstance(res, dict) else {}
+        billed.append(date)
+        look_id = res.get("id")
+        if isinstance(look_id, str) and look_id:
+            record_index(index_path, res.get("look_date") or date, look_id)
+            emit(f"{date} : brouillon créé (id {look_id})")
+        else:
+            emit(f"{date} : réponse incomplète (id absent), brouillon probablement créé et facturé : "
+                 "vérifiez avec « review ».")
+        if "draft_url" in res and not res["draft_url"]:
+            emit(f"{date} : URL de relecture indisponible, relancez « review ».")
     emit(f"Terminé. Facturé : {', '.join(billed)}. Lancez « review » pour relire.")
     return 0
+
+
+def _emit_summary(emit, billed, unknown, unbilled, not_started):
+    emit("Arrêt au premier échec.")
+    emit("  Facturé : " + (", ".join(billed) or "rien"))
+    emit("  Facturation inconnue (à vérifier chez le fournisseur) : " + (", ".join(unknown) or "aucun"))
+    emit("  Échec sans facturation : " + (", ".join(unbilled) or "aucun"))
+    emit("  Non lancés : " + (", ".join(not_started) or "aucun"))
 
 
 # ---------------------------------------------------------------------------

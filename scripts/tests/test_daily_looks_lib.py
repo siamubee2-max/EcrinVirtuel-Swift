@@ -1,11 +1,14 @@
 """Tests for scripts/daily_looks_lib.py. Standard library only, no network."""
 
 import copy
+import io
 import json
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -57,10 +60,12 @@ def quote(min_usd=0.15, max_usd=0.30):
 class FakeClient:
     """Records every request; never touches the network."""
 
-    def __init__(self, quotes=None, fail_generate_on=None):
+    def __init__(self, quotes=None, fail_generate_on=None, generate_error=None, generate_result=None):
         self.requests = []
         self.quotes = quotes or {}
         self.fail_generate_on = fail_generate_on
+        self.generate_error = generate_error  # AdminError raised on the failing date
+        self.generate_result = generate_result  # replaces the success body (callable(date) -> value)
 
     def call(self, payload):
         self.requests.append(copy.deepcopy(payload))
@@ -68,9 +73,11 @@ class FakeClient:
         if action == "quote":
             return self.quotes.get(payload["spec"]["look_date"], quote())
         if action == "generate":
-            if payload["spec"]["look_date"] == self.fail_generate_on:
-                raise lib.AdminError("boom", "provider_failed", 502)
             d = payload["spec"]["look_date"]
+            if d == self.fail_generate_on:
+                raise self.generate_error or lib.AdminError("boom", "provider_failed", 502)
+            if self.generate_result is not None:
+                return self.generate_result(d)
             return {"id": f"id-{d}", "look_date": d, "draft_url": "https://signed.example/secret-token"}
         raise AssertionError(f"unexpected action {action}")
 
@@ -201,12 +208,190 @@ class GenerateTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual([g["confirmed_cost_usd"] for g in client.actions("generate")], [0.30, 0.20])
 
-    def test_lot_mode_stops_at_first_failure_and_reports_billing(self):
-        client = FakeClient(fail_generate_on="2026-12-28")
+    def fail_first(self, error):
+        client = FakeClient(fail_generate_on="2026-12-28", generate_error=error)
         code = self.run_gen(client, make_lot(), date=None, lot_mode=True, confirmed_cost=0.60)
-        self.assertNotEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertEqual(len(client.actions("generate")), 1)
-        self.assertTrue(any("facturé" in line for line in self.out), self.out)
+        return "\n".join(self.out)
+
+    def test_failure_with_billed_false_says_not_billed(self):
+        text = self.fail_first(lib.AdminError("fal down", "generation_failed", 502, billed=False))
+        self.assertIn("non facturé", text)
+        self.assertNotIn("facturation inconnue", text)
+        self.assertIn("Échec sans facturation : 2026-12-28", text)
+        self.assertIn("Non lancés : 2026-12-29", text)
+
+    def test_failure_with_billed_true_says_billed(self):
+        text = self.fail_first(lib.AdminError("db down", "database_error", 500, billed=True))
+        self.assertIn("(facturé)", text)
+        self.assertIn("Facturé : 2026-12-28", text)
+
+    def test_timeout_is_billing_unknown(self):
+        text = self.fail_first(lib.AdminError("appel impossible (TimeoutError)", "network"))
+        self.assertIn("facturation inconnue pour 2026-12-28", text)
+        self.assertIn("Facturation inconnue (à vérifier chez le fournisseur) : 2026-12-28", text)
+        self.assertIn("Facturé : rien", text)
+
+    def test_gateway_504_html_is_billing_unknown(self):
+        text = self.fail_first(lib.AdminError("HTTP 504", "http_error", 504))
+        self.assertIn("facturation inconnue pour 2026-12-28", text)
+
+    def test_ok_response_with_null_draft_url_is_a_billed_success(self):
+        client = FakeClient(generate_result=lambda d: {"id": f"id-{d}", "look_date": d, "draft_url": None})
+        code = self.run_gen(client, make_lot(), date="2026-12-28", lot_mode=False, confirmed_cost=0.30)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(self.index.read_text()), {"2026-12-28": "id-2026-12-28"})
+        text = "\n".join(self.out)
+        self.assertIn("Facturé : 2026-12-28", text)
+        self.assertIn("review", text)
+
+    def test_malformed_success_keeps_the_summary(self):
+        results = {"2026-12-28": {"draft_url": "https://signed.example/x"}, "2026-12-29": []}
+        client = FakeClient(generate_result=lambda d: results[d])
+        code = self.run_gen(client, make_lot(), date=None, lot_mode=True, confirmed_cost=0.60)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(client.actions("generate")), 2)
+        self.assertIn("Facturé : 2026-12-28, 2026-12-29", "\n".join(self.out))
+        self.assertFalse(self.index.exists())
+
+    def test_client_factory_is_called_only_after_local_checks(self):
+        calls = []
+
+        def factory():
+            calls.append(1)
+            return FakeClient()
+
+        self.run_gen(factory, make_lot(), date="2026-12-28", lot_mode=False, confirmed_cost=None)
+        lot = make_lot()
+        del lot["looks"][0]["title"]["it"]
+        self.run_gen(factory, lot, date="2026-12-28", lot_mode=False, confirmed_cost=0.30)
+        self.assertEqual(calls, [])
+        self.run_gen(factory, make_lot(), date="2026-12-28", lot_mode=False, confirmed_cost=0.30)
+        self.assertEqual(calls, [1])
+
+
+class ClientTests(unittest.TestCase):
+    def http_error(self, status, body):
+        return urllib.error.HTTPError("https://x.example", status, "err", {}, io.BytesIO(body))
+
+    def call_with(self, error):
+        client = lib.AdminClient("https://x.example/fn", "s3cret")
+        with mock.patch("urllib.request.urlopen", side_effect=error):
+            with self.assertRaises(lib.AdminError) as ctx:
+                client.call({"action": "generate"})
+        return ctx.exception
+
+    def test_json_error_body_carries_explicit_billed(self):
+        body = json.dumps({"error": "x", "code": "generation_failed", "billed": False}).encode()
+        exc = self.call_with(self.http_error(502, body))
+        self.assertIs(exc.billed, False)
+        self.assertEqual(exc.code, "generation_failed")
+
+    def test_html_gateway_body_is_billing_unknown(self):
+        exc = self.call_with(self.http_error(504, b"<html>Gateway Timeout</html>"))
+        self.assertIsNone(exc.billed)
+        self.assertEqual(exc.status, 504)
+
+    def test_timeout_is_billing_unknown(self):
+        exc = self.call_with(TimeoutError())
+        self.assertIsNone(exc.billed)
+        self.assertEqual(exc.code, "network")
+
+    def test_non_boolean_billed_is_unknown(self):
+        body = json.dumps({"error": "x", "code": "c", "billed": "no"}).encode()
+        self.assertIsNone(self.call_with(self.http_error(500, body)).billed)
+
+
+class AdminUrlTests(unittest.TestCase):
+    def test_https_and_local_http_are_accepted(self):
+        for url in ("https://x.supabase.co/functions/v1/f", "http://localhost:54321/functions/v1/f",
+                    "http://127.0.0.1:54321/f", "http://localhost"):
+            self.assertIsNone(lib.admin_url_problem(url), url)
+            lib.AdminClient(url, "s")
+
+    def test_other_urls_are_refused_before_any_request(self):
+        for url in ("http://x.supabase.co/f", "http://localhost.evil.example/f", "ftp://x.example/f",
+                    "x.supabase.co/f", "", "http://127.0.0.1.evil.example/f"):
+            self.assertIsNotNone(lib.admin_url_problem(url), url)
+            with mock.patch("urllib.request.urlopen") as urlopen:
+                with self.assertRaises(ValueError):
+                    lib.AdminClient(url, "s")
+                urlopen.assert_not_called()
+
+
+def row(look_id, date, status, created="2026-12-21T10:00:00Z"):
+    return {"id": look_id, "look_date": date, "status": status, "title": loc("T"),
+            "created_at": created, "published_at": None}
+
+
+class ResolveIdsTests(unittest.TestCase):
+    D = "2026-12-28"
+
+    def test_publish_one_draft(self):
+        looks = [row("d1", self.D, "draft"), row("p9", "2026-12-29", "draft")]
+        self.assertEqual(lib.resolve_publish(looks, self.D), {"id": "d1"})
+
+    def test_publish_several_drafts_asks_for_id_and_lists_them(self):
+        looks = [row("d1", self.D, "draft", "2026-12-21T10:00:00Z"), row("d2", self.D, "draft", "2026-12-21T11:00:00Z")]
+        with self.assertRaises(lib.ResolveError) as ctx:
+            lib.resolve_publish(looks, self.D)
+        self.assertIn("--id", str(ctx.exception))
+        self.assertIn("d1", str(ctx.exception))
+        self.assertIn("2026-12-21T11:00:00Z", str(ctx.exception))
+
+    def test_publish_nothing_for_the_date(self):
+        with self.assertRaises(lib.ResolveError):
+            lib.resolve_publish([row("p", self.D, "published")], self.D)
+
+    def test_publish_explicit_id_wins(self):
+        looks = [row("d1", self.D, "draft"), row("d2", self.D, "draft")]
+        self.assertEqual(lib.resolve_publish(looks, self.D, "d2"), {"id": "d2"})
+
+    def test_plain_discard_targets_the_published_look_not_the_fresh_draft(self):
+        looks = [row("pub", self.D, "published"), row("new", self.D, "draft")]
+        self.assertEqual(lib.resolve_discard(looks, self.D), {"id": "pub"})
+
+    def test_plain_discard_of_a_single_draft(self):
+        self.assertEqual(lib.resolve_discard([row("d1", self.D, "draft")], self.D), {"id": "d1"})
+
+    def test_plain_discard_with_several_drafts_asks_for_id(self):
+        looks = [row("d1", self.D, "draft"), row("d2", self.D, "draft")]
+        with self.assertRaises(lib.ResolveError) as ctx:
+            lib.resolve_discard(looks, self.D)
+        self.assertIn("--id", str(ctx.exception))
+
+    def test_replace_published_by_the_single_draft(self):
+        looks = [row("pub", self.D, "published"), row("new", self.D, "draft")]
+        self.assertEqual(lib.resolve_discard(looks, self.D, replace=True),
+                         {"id": "pub", "replacement_id": "new"})
+
+    def test_replace_with_several_drafts_asks_for_replacement_id(self):
+        looks = [row("pub", self.D, "published"), row("a", self.D, "draft"), row("b", self.D, "draft")]
+        with self.assertRaises(lib.ResolveError) as ctx:
+            lib.resolve_discard(looks, self.D, replace=True)
+        self.assertIn("--replacement-id", str(ctx.exception))
+        self.assertEqual(lib.resolve_discard(looks, self.D, replace=True, replacement_id="b"),
+                         {"id": "pub", "replacement_id": "b"})
+
+    def test_replace_published_without_draft_is_refused(self):
+        with self.assertRaises(lib.ResolveError):
+            lib.resolve_discard([row("pub", self.D, "published")], self.D, replace=True)
+
+    def test_replace_without_published_look_is_refused(self):
+        with self.assertRaises(lib.ResolveError):
+            lib.resolve_discard([row("d1", self.D, "draft")], self.D, replace=True)
+
+    def test_nothing_for_the_date(self):
+        with self.assertRaises(lib.ResolveError):
+            lib.resolve_discard([row("x", "2026-12-29", "draft")], self.D)
+
+    def test_explicit_ids_are_used_as_given(self):
+        self.assertEqual(lib.resolve_discard([], None, explicit_id="a"), {"id": "a"})
+        self.assertEqual(lib.resolve_discard([], None, explicit_id="a", replacement_id="b"),
+                         {"id": "a", "replacement_id": "b"})
+        looks = [row("pub", self.D, "published"), row("new", self.D, "draft")]
+        self.assertEqual(lib.resolve_discard(looks, self.D, explicit_id="new"), {"id": "new"})
 
 
 class ReviewTests(unittest.TestCase):

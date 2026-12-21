@@ -7,11 +7,14 @@ Usage:
   python3 scripts/daily-looks.py generate <fiche.json> --date AAAA-MM-JJ --confirmed-cost X
   python3 scripts/daily-looks.py generate <fiche.json> --lot --confirmed-cost X
   python3 scripts/daily-looks.py review
-  python3 scripts/daily-looks.py publish --date AAAA-MM-JJ
-  python3 scripts/daily-looks.py discard --date AAAA-MM-JJ [--replace-with-date AAAA-MM-JJ]
+  python3 scripts/daily-looks.py publish --date AAAA-MM-JJ | --id ID
+  python3 scripts/daily-looks.py discard --date AAAA-MM-JJ [--replace] | --id ID [--replacement-id ID]
+
+Ids are always read from the server (`list_looks`), never from the local index. With several
+drafts for a date, pass --id (publish, discard) or --replacement-id (discard --replace).
 
 Environment (never a command-line argument, never printed, never written to a file):
-  DAILY_LOOK_ADMIN_URL     URL of the daily-look-admin function
+  DAILY_LOOK_ADMIN_URL     URL of the daily-look-admin function (https://, or http://localhost for tests)
   DAILY_LOOK_ADMIN_SECRET  its dedicated secret
 
 `generate` is the only paid command: it refuses to start unless the lot is valid and
@@ -43,10 +46,13 @@ def build_parser():
     g.add_argument("--confirmed-cost", type=float, dest="confirmed_cost")
     sub.add_parser("review")
     pub = sub.add_parser("publish")
-    pub.add_argument("--date", required=True)
+    pub.add_argument("--date")
+    pub.add_argument("--id", dest="look_id")
     dis = sub.add_parser("discard")
-    dis.add_argument("--date", required=True)
-    dis.add_argument("--replace-with-date", dest="replace_with_date")
+    dis.add_argument("--date")
+    dis.add_argument("--id", dest="look_id")
+    dis.add_argument("--replace", action="store_true")
+    dis.add_argument("--replacement-id", dest="replacement_id")
     return p
 
 
@@ -56,7 +62,11 @@ def make_client():
         print("DAILY_LOOK_ADMIN_URL et DAILY_LOOK_ADMIN_SECRET doivent être définis dans l'environnement.",
               file=sys.stderr)
         sys.exit(2)
-    return lib.AdminClient(*creds)
+    try:
+        return lib.AdminClient(*creds)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        sys.exit(2)
 
 
 def load_sheet(path):
@@ -90,42 +100,54 @@ def cmd_review(client):
     return 0
 
 
-def cmd_publish(client, date):
+def fetch_looks(client, date):
+    """Drafts and published rows from the server, for one date when given."""
+    payload = {"action": "list_looks"}
+    if date:
+        payload["look_date"] = date
+    return client.call(payload).get("looks", [])
+
+
+def cmd_publish(client, date, look_id):
+    if not date and not look_id:
+        print("Indiquez --date AAAA-MM-JJ ou --id.", file=sys.stderr)
+        return 2
     try:
-        drafts = client.call({"action": "list_drafts"}).get("drafts", [])
-        match = next((d for d in drafts if d.get("look_date") == date), None)
-        if match is None:
-            print(f"Aucun brouillon daté du {date}.", file=sys.stderr)
-            return 1
-        res = client.call({"action": "publish", "id": match["id"]})
+        ids = lib.resolve_publish([] if look_id else fetch_looks(client, date), date, look_id)
+        res = client.call({"action": "publish", "id": ids["id"]})
+    except lib.ResolveError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     except lib.AdminError as exc:
         print(f"Publication refusée ({exc.code}) : {exc.message}", file=sys.stderr)
         return 1
-    lib.record_index(INDEX_PATH, res.get("look_date", date), res.get("id", match["id"]))
-    print(f"Look du {date} publié.")
+    published_date = res.get("look_date") or date
+    if published_date:
+        lib.record_index(INDEX_PATH, published_date, res.get("id", ids["id"]))
+    print(f"Look {published_date or ids['id']} publié.")
     return 0
 
 
-def cmd_discard(client, date, replace_date):
-    index = lib.load_index(INDEX_PATH)
-    look_id = index.get(date)
-    if not look_id:
-        print(f"Id inconnu pour le {date} : l'index local ({INDEX_PATH}) ne le contient pas. "
-              "Rien n'a été retiré.", file=sys.stderr)
-        return 1
-    payload = {"action": "discard", "id": look_id}
-    if replace_date:
-        replacement = index.get(replace_date)
-        if not replacement:
-            print(f"Id inconnu pour le remplacement du {replace_date}. Rien n'a été retiré.", file=sys.stderr)
-            return 1
-        payload["replacement_id"] = replacement
+def cmd_discard(client, date, look_id, replace, replacement_id):
+    if not date and not look_id:
+        print("Indiquez --date AAAA-MM-JJ ou --id.", file=sys.stderr)
+        return 2
+    if look_id and (replace or replacement_id) and not replacement_id and not date:
+        print("Avec --id et --replace, indiquez --date ou --replacement-id.", file=sys.stderr)
+        return 2
     try:
-        client.call(payload)
+        need_list = date and not (look_id and (not replace or replacement_id))
+        looks = fetch_looks(client, date) if need_list else []
+        ids = lib.resolve_discard(looks, date, replace=replace, explicit_id=look_id,
+                                  replacement_id=replacement_id)
+        client.call({"action": "discard", **ids})
+    except lib.ResolveError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     except lib.AdminError as exc:
         print(f"Retrait refusé ({exc.code}) : {exc.message}", file=sys.stderr)
         return 1
-    print(f"Look du {date} retiré.")
+    print(("Look remplacé" if "replacement_id" in ids else "Look retiré") + f" (id {ids['id']}).")
     return 0
 
 
@@ -133,19 +155,20 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.command == "validate":
         return cmd_validate(args)
-    if args.command == "generate":
-        # Validate and check arguments before asking for credentials: refusals need no network.
+    if args.command in ("generate", "quote"):
+        # Read and validate the lot (and the arguments) first: refusals need no credentials and
+        # no network. The client is a factory, so credentials are read only after those checks.
         lot = load_sheet(args.sheet)
-        return lib.run_generate(make_client(), lot, date=args.date, lot_mode=args.lot,
+        if args.command == "quote":
+            return lib.run_quote(make_client, lot)
+        return lib.run_generate(make_client, lot, date=args.date, lot_mode=args.lot,
                                 confirmed_cost=args.confirmed_cost, index_path=INDEX_PATH)
     client = make_client()
-    if args.command == "quote":
-        return lib.run_quote(client, load_sheet(args.sheet))
     if args.command == "review":
         return cmd_review(client)
     if args.command == "publish":
-        return cmd_publish(client, args.date)
-    return cmd_discard(client, args.date, args.replace_with_date)
+        return cmd_publish(client, args.date, args.look_id)
+    return cmd_discard(client, args.date, args.look_id, args.replace, args.replacement_id)
 
 
 if __name__ == "__main__":
