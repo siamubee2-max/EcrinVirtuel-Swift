@@ -147,4 +147,4 @@ Pour ramener le coût d'images à zéro : fournis l'avant/après de la montre du
 ### À régler avant d'envoyer
 - **Accord de Moni'attitude** pour apparaître dans une vidéo envoyée à d'autres créateurs. Ses photos montrent aussi sa carte avec un numéro de téléphone, lisible en petit aux plans 1 et 3.
 - **Boutons « Essayer » et « Acheter » de la fiche partenaire** : ils ne réagissaient pas. Corrigé le 21/12 dans `Sources/Features/Partner/PartnerDetailView.swift` (PR #23, fusionnée) et vérifié dans le simulateur. Le correctif est dans le build TestFlight 10037 (1.1.1). Il doit arriver sur l'App Store avant l'envoi de la vidéo : les versions 1.0.1 et 1.1.0 ne l'ont pas.
-- **« Des milliers de passionné·es »** dans l'onglet Boutique et le formulaire partenaire : à remplacer par une formule vérifiable.
+- **« Des milliers de passionné·es »** dans l'onglet Boutique et le formulaire partenaire : remplacé le 21/12, dans les 6 langues, par une formule vérifiable (« vos bijoux artisanaux s'essaient en photo avant l'achat »). La promesse « réponse sous 72 h » est conservée : à tenir.
